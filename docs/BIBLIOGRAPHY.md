@@ -70,7 +70,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-063](bibliography/BIB-063.md) | Memory-bound operator fusion for RMSNorm, hyper-connections, and RoPE | cuda | ref, web, code, derived, candidate |
 | [BIB-064](bibliography/BIB-064.md) | SIMD bitset scanning, vectorized KV masking, and multi-block GPU reductions | cuda | ref, code, measured, derived, candidate |
 | [BIB-065](bibliography/BIB-065.md) | Multi-word BF16x3 Tensor Core emulation and compact shared-memory recurrence | cuda | ref, web, code, derived, candidate |
-| [BIB-066](bibliography/BIB-066.md) | Selective state-space depthwise convolutions and replay buffering | model | web, code, measured, derived |
+| [BIB-066](bibliography/BIB-066.md) | Selective state-space depthwise convolutions and replay buffering | model | web, code, measured, derived, candidate |
 | [BIB-067](bibliography/BIB-067.md) | Multi-head n-gram feature hashing for Per-Layer Embeddings | model | ref, web, code, derived, candidate |
 | [BIB-068](bibliography/BIB-068.md) | Structured guided generation, triggered grammars, and speculative masking | spec | web, code, derived, candidate |
 | [BIB-069](bibliography/BIB-069.md) | Aho-Corasick multi-pattern control and zero-readback reasoning budgets | spec | ref, code, derived, candidate |
