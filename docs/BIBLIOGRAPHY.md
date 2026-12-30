@@ -1,6 +1,6 @@
 # Bibliography and Scientific Context Registry
 
-This index catalogs the 29 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
+This index catalogs the 45 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
 
 Scopes: `cuda` (CUDA/CPU backend and runtime), `model` (Qwen4/DFlash2 architecture), `quant` (active weight/activation formats), `kv` (KV cache and 3-tier memory), `spec` (DFlash2 speculative decoding), `method` (roofline, benchmarking, and numerical verification).
 
@@ -39,32 +39,48 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-032](bibliography/BIB-032.md) | Small-batch quantized GEMM/GEMV decomposition and Stream-K tuning | cuda | web, code, measured, candidate |
 | [BIB-033](bibliography/BIB-033.md) | Numerical verification: certified pruning, exact sums, error budgets | method | ref, code, derived, candidate |
 | [BIB-034](bibliography/BIB-034.md) | Storage streaming, O_DIRECT rings, async io_uring PLE, and DDR5 limits | cuda | web, code, measured |
+| [BIB-035](bibliography/BIB-035.md) | Active CPU-GPU MoE co-execution and intra-layer scheduling | cuda | web, code, measured, derived |
+| [BIB-036](bibliography/BIB-036.md) | Proactive MoE caching, routing prediction, and speculative offload hiding | cuda | web, code, measured, derived, candidate |
+| [BIB-037](bibliography/BIB-037.md) | Alder Lake AVX2/AVX-VNNI microarchitecture and low-bit CPU GEMM | cuda | ref, web, code, measured, derived |
+| [BIB-038](bibliography/BIB-038.md) | Block-diffusion parallel drafting and information-theoretic acceptance bounds | spec | ref, web, code, measured, derived |
+| [BIB-039](bibliography/BIB-039.md) | MoE expert-union scattering and cost-aware speculative verification | spec | web, code, measured, derived, candidate |
+| [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, derived, candidate |
+| [BIB-041](bibliography/BIB-041.md) | Zero-VRAM auxiliary drafting via suffix structures and vocabulary shortlists | spec | web, code, derived, candidate |
+| [BIB-042](bibliography/BIB-042.md) | Persistent megakernels and SM-level task graphs without Hopper PDL | cuda | ref, web, code, derived, candidate |
+| [BIB-043](bibliography/BIB-043.md) | Mixed-precision GPU GEMM pipelining and fused Stream-K epilogues | cuda | web, code, measured, derived, candidate |
+| [BIB-044](bibliography/BIB-044.md) | Ada sm_89 FP8 Tensor Core accumulation precision and prefill attention | cuda | ref, web, code, derived, candidate |
+| [BIB-045](bibliography/BIB-045.md) | Sorting-free GPU sampling and fused LM-head epilogues | cuda | ref, web, code, measured, derived, candidate |
+| [BIB-046](bibliography/BIB-046.md) | Rollback-free Gated DeltaNet verification and Householder state stability | model | ref, web, code, derived, candidate |
+| [BIB-047](bibliography/BIB-047.md) | Sparse attention retrieval theory, Shadow KV, and certified exact top-k pruning | model | web, code, measured, derived, candidate |
+| [BIB-048](bibliography/BIB-048.md) | Hybrid prefix caching, Hadamard KV rotation, and long-context RoPE | kv | ref, web, code, derived, candidate |
+| [BIB-049](bibliography/BIB-049.md) | Manifold-constrained hyper-connections and mixed-precision error bounds | method | ref, web, code, derived |
+| [BIB-050](bibliography/BIB-050.md) | Storage-backed weight streaming and lossless GPU entropy compression | cuda | web, code, measured, derived, candidate |
 
 ## Active Subsystem Context Map
 
 | Subsystem | Bibliography | Defects / Constraints | Primary Source Paths |
 |---|---|---|---|
-| Silicon roofline and host interconnect | `BIB-001`, `BIB-023`, `BIB-030` | `DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-021`, `DEF-044` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cpu/moe-fast/` |
-| Sparse attention (QSA) and host KV window | `BIB-002`, `BIB-006`, `BIB-011`, `BIB-016`, `BIB-020` | `DEF-025`, `DEF-033`, `DEF-035`, `DEF-038`, `DEF-040`, `DEF-045`, `DEF-046`, `DEF-048`, `DEF-050` | `src/models/qwen4exp-qsa.cpp`, `src/memory/`, `ggml/src/ggml-cuda/attention/` |
-| Gated DeltaNet (`F32` recurrent state) | `BIB-003`, `BIB-018`, `BIB-019` | `DEF-005`, `DEF-007`, `DEF-016` | `src/models/qwen4exp-gdn.cpp`, `src/memory/nano-memory-recurrent.cpp`, `ggml/src/ggml-cuda/recurrent/` |
-| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
-| Hyper-connections (`dsv4_hc`) and `io_uring` PLE | `BIB-005`, `BIB-008`, `BIB-034` | `DEF-001`, `DEF-016`, `DEF-017`, `DEF-020`, `DEF-047`, `DEF-052`, `DEF-053`, `DEF-056`, `DEF-058` | `src/models/qwen4exp-{ple,graph}.cpp`, `src/model/nano-mmap.cpp`, `ggml/src/ggml-cuda/elementwise/dsv4-hc.cu`, `ggml/src/ggml-cuda/speculative/ple-sync.cu` |
-| Active quantization and GEMM/GEMV kernels | `BIB-007`..`BIB-010`, `BIB-013`, `BIB-032` | `DEF-002`, `DEF-005`, `DEF-007`, `DEF-021`, `DEF-023`, `DEF-026`, `DEF-041`, `DEF-047`, `DEF-055`, `DEF-057`, `DEF-058` | `ggml/src/core/ggml-quants.c`, `ggml/src/ggml-cuda/matmul/`, `ggml/src/ggml-cpu/quants/` |
-| `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
-| CUDA graphs, primitives, and verification | `BIB-013`, `BIB-014`, `BIB-024`, `BIB-029`, `BIB-031`, `BIB-033` | `DEF-009`, `DEF-031`, `DEF-036`, `DEF-040`, `DEF-048`, `DEF-049`, `DEF-053`, `DEF-056`..`DEF-058` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cuda/elementwise/`, `src/runtime/`, `tools/perplexity/` |
+| Silicon roofline and host interconnect | `BIB-001`, `BIB-023`, `BIB-030`, `BIB-037`, `BIB-044` | `DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-021`, `DEF-044` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cpu/moe-fast/` |
+| Sparse attention (QSA) and host KV window | `BIB-002`, `BIB-006`, `BIB-011`, `BIB-016`, `BIB-020`, `BIB-044`, `BIB-047`, `BIB-048` | `DEF-025`, `DEF-033`, `DEF-035`, `DEF-038`, `DEF-040`, `DEF-045`, `DEF-046`, `DEF-048`, `DEF-050` | `src/models/qwen4exp-qsa.cpp`, `src/memory/`, `ggml/src/ggml-cuda/attention/` |
+| Gated DeltaNet (`F32` recurrent state) | `BIB-003`, `BIB-018`, `BIB-019`, `BIB-046`, `BIB-048` | `DEF-005`, `DEF-007`, `DEF-016` | `src/models/qwen4exp-gdn.cpp`, `src/memory/nano-memory-recurrent.cpp`, `ggml/src/ggml-cuda/recurrent/` |
+| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034`, `BIB-035`, `BIB-036`, `BIB-037`, `BIB-050` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
+| Hyper-connections (`dsv4_hc`) and `io_uring` PLE | `BIB-005`, `BIB-008`, `BIB-034`, `BIB-049`, `BIB-050` | `DEF-001`, `DEF-016`, `DEF-017`, `DEF-020`, `DEF-047`, `DEF-052`, `DEF-053`, `DEF-056`, `DEF-058` | `src/models/qwen4exp-{ple,graph}.cpp`, `src/model/nano-mmap.cpp`, `ggml/src/ggml-cuda/elementwise/dsv4-hc.cu`, `ggml/src/ggml-cuda/speculative/ple-sync.cu` |
+| Active quantization and GEMM/GEMV kernels | `BIB-007`..`BIB-010`, `BIB-013`, `BIB-032`, `BIB-037`, `BIB-043`, `BIB-049` | `DEF-002`, `DEF-005`, `DEF-007`, `DEF-021`, `DEF-023`, `DEF-026`, `DEF-041`, `DEF-047`, `DEF-055`, `DEF-057`, `DEF-058` | `ggml/src/core/ggml-quants.c`, `ggml/src/ggml-cuda/matmul/`, `ggml/src/ggml-cpu/quants/` |
+| `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026`, `BIB-038`, `BIB-039`, `BIB-040`, `BIB-041` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
+| CUDA graphs, primitives, and verification | `BIB-013`, `BIB-014`, `BIB-024`, `BIB-029`, `BIB-031`, `BIB-033`, `BIB-042`, `BIB-045`, `BIB-049` | `DEF-009`, `DEF-031`, `DEF-036`, `DEF-040`, `DEF-048`, `DEF-049`, `DEF-053`, `DEF-056`..`DEF-058` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cuda/elementwise/`, `src/runtime/`, `tools/perplexity/` |
 
 ## Active Research Directions
 
 Open ideas that respect the engine invariants (untouched `UD-Q4_K_XL` weights, KV cache at least `Q8_0`, GDN state `F32`, 8 active routed experts, 12 GiB VRAM ceiling):
 
-1. **Rollback-free GDN verification (`BIB-019`):** replace `rs_replay` state copies on rejected `DFlash2` drafts with a WY / ring-buffer recurrence if replay time becomes measurable.
-2. **Tiered hybrid prefix reuse (`BIB-018`):** extend `--ctx-checkpoints` with FLOPs-per-byte eviction (Marconi-style) or shared-prefix two-pass attention for multi-agent workloads.
-3. **Fused Stream-K fixup (`BIB-032`):** fold `mul_mat_q_stream_k_fixup` into the last CTA for prefill shapes that still trigger a separate fixup launch.
-4. **FP8 prefill attention (`BIB-020`):** evaluate FP8 `mma.sync` in `fattn-mma-f16` for long-prompt prefill only (INT8 and FP8 share the 264 TOPS ceiling on `sm_89`).
-5. **Fused Gumbel-max / deterministic top-p sampling (`BIB-024`):** move sampling into the LM-head epilogue for high-temperature workloads.
-6. **Regional persistent MoE block kernel (`BIB-029`):** explore launch-count reduction across short-burst MoE layers on `sm_89` without Hopper PDL.
-7. **Certified exact top-k pruning (`BIB-033`):** investigate upper-bound block pruning for QSA only if context scaling pushes indexer + top-k above its current ~0.29 ms/round share.
-8. **Zero-VRAM auxiliary drafting (`BIB-026`):** suffix-automaton or cache-only self-drafting for code-edit workloads without sacrificing MoE cache VRAM.
+1. **Rollback-free GDN verification (`BIB-019`, `BIB-046`):** `rs_replay` is already snapshot-free (`1` committed `F32` state + pending `spk`/`spv`/`spgb` inputs) and `C = 16` chunked WY already exists in `gated-delta-net-mma.cu`; evaluate `TreeWY` only if `nsys` shows the `n_r`-token next-round register replay becoming measurable or if branching draft trees are explored.
+2. **Tiered hybrid prefix reuse (`BIB-018`, `BIB-048`):** replace FIFO `server_prompt_cache::pop_oldest()` eviction for `--ctx-checkpoints` in `tools/server/server-slot-sched.cpp` with Marconi FLOPs-per-byte utility eviction (or shared-prefix two-pass attention for multi-agent workloads).
+3. **Fused Stream-K fixup (`BIB-032`, `BIB-043`):** fold `mul_mat_q_stream_k_fixup` into the last CTA via MARLIN-style deterministic turn-based reduction in `mmq.cuh` for prefill shapes that still trigger a separate fixup launch.
+4. **FP8 prefill attention (`BIB-020`, `BIB-044`):** evaluate SageAttention2++ FP8 `f16`-accumulate `mma.sync` with periodic `FP32` promotion in `fattn-mma-f16` for long-prompt prefill only (INT8 and FP8 share the 264 TOPS ceiling on `sm_89`).
+5. **Sorting-free GPU sampling (`BIB-024`, `BIB-045`):** replace full `ggml_argsort` in `nano_sampler_top_p_backend_apply` (`src/runtime/nano-sampler.cpp`) with FlashInfer Dual-Pivot sorting-free `top_p`, and evaluate FlashSampling / Filtered Gumbel Sampling epilogue fusion plus minimal `<= 8`-logit PCIe return for high-temperature `DFlash2` workloads (target `backend_sampling` currently defaults to `false`).
+6. **Regional persistent MoE block kernel (`BIB-029`, `BIB-042`):** explore MPK-inspired launch-count reduction across short-burst GPU-local MoE layers on `sm_89` without Hopper PDL (only if `nsys` shows inter-kernel gaps above `0.5 ms/round`).
+7. **Certified exact top-k pruning (`BIB-033`, `BIB-047`):** investigate RaBitQ certified exact upper-bound block pruning for QSA (beyond 200k context) or a two-stage exact LM head if sketch VRAM beats allocating that space to the MoE cache.
+8. **Zero-VRAM auxiliary drafting (`BIB-026`, `BIB-041`):** gate a SAM Decoding / SuffixDecoding host-RAM suffix automaton ahead of `DFlash v9 Q4_K` for code-edit workloads without sacrificing MoE cache VRAM.
 
 ## Ruled Out on This Hardware
 
