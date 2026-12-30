@@ -23,7 +23,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, code, measured, derived |
 | [BIB-012](bibliography/BIB-012.md) | Lossless DFlash2 block-diffusion speculative decoding | spec | ref, code, measured |
 | [BIB-013](bibliography/BIB-013.md) | Warp/PTX sm_89 primitives, AVX2/VNNI idioms, and fast division | cuda | ref, code, measured |
-| [BIB-014](bibliography/BIB-014.md) | Static CUDA graphs, launch ramp, and verification protocol | cuda | ref, code, measured |
+| [BIB-014](bibliography/BIB-014.md) | Static CUDA graphs, launch ramp, and verification protocol | cuda | ref, web, code, measured |
 | [BIB-016](bibliography/BIB-016.md) | Sparse-attention indexer acceleration and cost ceiling | model | web, code, measured, derived |
 | [BIB-018](bibliography/BIB-018.md) | Prefix reuse and GDN state checkpoints for hybrid models | model | web, code, derived, candidate |
 | [BIB-019](bibliography/BIB-019.md) | GDN F32 state under DFlash2 verification and rollback-free models | spec | web, code, derived, candidate |
