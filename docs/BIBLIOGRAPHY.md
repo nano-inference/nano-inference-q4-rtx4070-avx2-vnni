@@ -144,4 +144,5 @@ Open ideas that respect the engine invariants (untouched `UD-Q4_K_XL` weights, K
 - Routing narrow `Q8_0` matmuls (`ncols >= 5`) from `mmq-few` back to scalar `MMVQ` (`DEF-023`).
 - Fusing `moe_weighted_reduction` into `dsv4_hc_post` (`DEF-017`) or `atomicAdd` router + top-k fusion (`DEF-026`).
 - Optimizing asynchronous off-critical-path `cache_book` (`DEF-054`).
+- `SVIP` per-step Shannon entropy stopping and `p_path` recalibration (`EXP-02`, `BIB-040`, reverted; see [speculative.md](speculative.md)).
 - Hopper/Blackwell-only primitives (PDL, clusters, DSMEM, TMA, `wgmma`) on `sm_89` (`DEF-008`).
