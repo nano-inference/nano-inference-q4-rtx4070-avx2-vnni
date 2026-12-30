@@ -20,28 +20,28 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-008](bibliography/BIB-008.md) | IQ4_NL non-linear 4-bit lookup quantization for Per-Layer Embeddings | quant | ref, code, measured |
 | [BIB-009](bibliography/BIB-009.md) | Dynamic Q8_0/Q8_1 and Q8_K quantization, q8_1_cache, and fusion | cuda | ref, code, measured |
 | [BIB-010](bibliography/BIB-010.md) | INT8 DP4A and mma.sync GEMM (MMVQ, small-K PTX, MMQ-Few, MMQ) | cuda | ref, code, measured |
-| [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, web, code, measured, derived |
-| [BIB-012](bibliography/BIB-012.md) | Lossless DFlash2 block-diffusion speculative decoding | spec | ref, code, measured |
+| [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, web, code, measured |
+| [BIB-012](bibliography/BIB-012.md) | Lossless DFlash2 block-diffusion speculative decoding | spec | ref, web, code, measured, candidate |
 | [BIB-013](bibliography/BIB-013.md) | Warp/PTX sm_89 primitives, AVX2/VNNI idioms, and fast division | cuda | ref, code, measured |
 | [BIB-014](bibliography/BIB-014.md) | Static CUDA graphs, launch ramp, and verification protocol | cuda | ref, web, code, measured |
 | [BIB-016](bibliography/BIB-016.md) | Sparse-attention indexer acceleration and cost ceiling | model | web, code, measured, derived |
 | [BIB-018](bibliography/BIB-018.md) | Prefix reuse and GDN state checkpoints for hybrid models | model | web, code, derived, candidate |
 | [BIB-019](bibliography/BIB-019.md) | GDN F32 state under DFlash2 verification and rollback-free models | spec | web, code, derived, candidate |
-| [BIB-020](bibliography/BIB-020.md) | Attention scheduling on Ada: Stream-K, Split-K, and FP8/INT8 rates | cuda | web, code, measured, candidate |
-| [BIB-023](bibliography/BIB-023.md) | Ada sm_89 instruction facts and low-bit GEMV/GEMM decode idioms | cuda | web, code, measured |
+| [BIB-020](bibliography/BIB-020.md) | Attention scheduling on Ada: Stream-K, Split-K, and FP8/INT8 rates | cuda | ref, web, code, measured, candidate |
+| [BIB-023](bibliography/BIB-023.md) | Ada sm_89 instruction facts and low-bit GEMV/GEMM decode idioms | cuda | ref, code, measured |
 | [BIB-024](bibliography/BIB-024.md) | GPU numeric primitives: fastdiv, radix top-k, split argmax, sampling | cuda | web, code, measured, candidate |
 | [BIB-025](bibliography/BIB-025.md) | Speculative decoding cost model and DFlash2 adaptive path truncation | spec | web, code, measured |
 | [BIB-026](bibliography/BIB-026.md) | Draft sources and MoE expert-union verification cost | spec | web, code, measured, candidate |
-| [BIB-027](bibliography/BIB-027.md) | MoE expert offloading, Belady bounds, and hybrid CPU miss execution | cuda | web, code, measured, derived |
-| [BIB-029](bibliography/BIB-029.md) | Reducing kernel launches on Ada: fusion, graphs, and persistent design | cuda | web, code, measured, candidate |
+| [BIB-027](bibliography/BIB-027.md) | MoE expert offloading, Belady bounds, and hybrid CPU miss execution | cuda | ref, web, code, measured |
+| [BIB-029](bibliography/BIB-029.md) | Reducing kernel launches on Ada: fusion, graphs, and persistent design | cuda | ref, web, code, measured, candidate |
 | [BIB-030](bibliography/BIB-030.md) | Decode kernel performance models: roofline, Little's law, occupancy | method | web, code, measured, derived |
 | [BIB-031](bibliography/BIB-031.md) | Single-GPU benchmarking: pairing, bootstrap CI, tape replay, KLD | method | web, code, measured |
-| [BIB-032](bibliography/BIB-032.md) | Small-batch quantized GEMM/GEMV decomposition and Stream-K tuning | cuda | web, code, measured, candidate |
-| [BIB-033](bibliography/BIB-033.md) | Numerical verification: certified pruning, exact sums, error budgets | method | ref, code, derived, candidate |
+| [BIB-032](bibliography/BIB-032.md) | Small-batch quantized GEMM/GEMV decomposition and Stream-K tuning | cuda | web, code, candidate |
+| [BIB-033](bibliography/BIB-033.md) | Numerical verification: certified pruning, exact sums, error budgets | method | ref, web, code, derived, candidate |
 | [BIB-034](bibliography/BIB-034.md) | Storage streaming, O_DIRECT rings, async io_uring PLE, and DDR5 limits | cuda | web, code, measured |
 | [BIB-035](bibliography/BIB-035.md) | Active CPU-GPU MoE co-execution and intra-layer scheduling | cuda | web, code, measured, derived |
 | [BIB-036](bibliography/BIB-036.md) | Proactive MoE caching, routing prediction, and speculative offload hiding | cuda | web, code, measured, derived, candidate |
-| [BIB-037](bibliography/BIB-037.md) | Alder Lake AVX2/AVX-VNNI microarchitecture and low-bit CPU GEMM | cuda | ref, web, code, measured, derived |
+| [BIB-037](bibliography/BIB-037.md) | Alder Lake AVX2/AVX-VNNI microarchitecture and low-bit CPU GEMM | cuda | ref, web, code, measured, derived, candidate |
 | [BIB-038](bibliography/BIB-038.md) | Block-diffusion parallel drafting and information-theoretic acceptance bounds | spec | ref, web, code, measured, derived |
 | [BIB-039](bibliography/BIB-039.md) | MoE expert-union scattering and cost-aware speculative verification | spec | web, code, measured, derived, candidate |
 | [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, measured, derived, candidate |
@@ -49,26 +49,26 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-042](bibliography/BIB-042.md) | Persistent megakernels and SM-level task graphs without Hopper PDL | cuda | ref, web, code, derived, candidate |
 | [BIB-043](bibliography/BIB-043.md) | Mixed-precision GPU GEMM pipelining and fused Stream-K epilogues | cuda | web, code, measured, derived, candidate |
 | [BIB-044](bibliography/BIB-044.md) | Ada sm_89 FP8 Tensor Core accumulation precision and prefill attention | cuda | ref, web, code, derived, candidate |
-| [BIB-045](bibliography/BIB-045.md) | Sorting-free GPU sampling and fused LM-head epilogues | cuda | ref, web, code, measured, derived, candidate |
-| [BIB-046](bibliography/BIB-046.md) | Rollback-free Gated DeltaNet verification and Householder state stability | model | ref, web, code, derived, candidate |
+| [BIB-045](bibliography/BIB-045.md) | Sorting-free GPU sampling and fused LM-head epilogues | cuda | ref, web, code, measured, derived |
+| [BIB-046](bibliography/BIB-046.md) | Rollback-free Gated DeltaNet verification and Householder state stability | model | web, code, derived, candidate |
 | [BIB-047](bibliography/BIB-047.md) | Sparse attention retrieval theory, Shadow KV, and certified exact top-k pruning | model | web, code, measured, derived, candidate |
-| [BIB-048](bibliography/BIB-048.md) | Hybrid prefix caching, Hadamard KV rotation, and long-context RoPE | kv | ref, web, code, derived, candidate |
+| [BIB-048](bibliography/BIB-048.md) | Hybrid prefix caching, Hadamard KV rotation, and long-context RoPE | kv | web, code, derived, candidate |
 | [BIB-049](bibliography/BIB-049.md) | Manifold-constrained hyper-connections and mixed-precision error bounds | method | ref, web, code, derived |
 | [BIB-050](bibliography/BIB-050.md) | Storage-backed weight streaming and lossless GPU entropy compression | cuda | web, code, measured, derived, candidate |
-| [BIB-051](bibliography/BIB-051.md) | Scan-resistant GPU KV window eviction and vectorized row copies | kv | ref, web, code, derived, candidate |
+| [BIB-051](bibliography/BIB-051.md) | Scan-resistant GPU KV window eviction and vectorized row copies | kv | web, code, derived, candidate |
 | [BIB-052](bibliography/BIB-052.md) | Exact Viterbi MAP lattice decoding for block-diffusion drafters | spec | ref, web, code, measured, derived, rejected |
-| [BIB-053](bibliography/BIB-053.md) | CUDA device-side graph conditional nodes and dynamic control flow | cuda | ref, web, code, derived, candidate |
-| [BIB-054](bibliography/BIB-054.md) | Low-latency Linux io_uring setup and active-row PCIe handshake compaction | cuda | ref, web, code, derived, candidate |
-| [BIB-055](bibliography/BIB-055.md) | Base-2 online softmax, lazy rescaling, and SFU-aware FlashAttention | cuda | ref, web, code, derived, candidate |
-| [BIB-056](bibliography/BIB-056.md) | Small-K quantized GEMM scheduling, block alignment, and inline Q8_1 fusion | cuda | ref, web, code, derived, candidate |
-| [BIB-057](bibliography/BIB-057.md) | MoE routing skewness, auxiliary-loss-free balancing, and memory-constrained pipelining | model | ref, web, code, derived, candidate |
-| [BIB-058](bibliography/BIB-058.md) | Asynchronous decode scheduling, inter-graph host overlap, and chunked prefill | method | ref, web, code, derived, candidate |
-| [BIB-059](bibliography/BIB-059.md) | Parallel GPU radix top-k and fused sparse indexer selection | cuda | ref, web, code, measured, derived, candidate |
-| [BIB-060](bibliography/BIB-060.md) | Narrow-batch quantized Tensor Core GEMM and lookup-table dequantization | cuda | ref, web, code, derived, candidate |
-| [BIB-061](bibliography/BIB-061.md) | Sparse MoE dispatch, GPU cache assignment, and scatter-reduce combine | cuda | ref, web, code, measured, derived, candidate |
-| [BIB-062](bibliography/BIB-062.md) | Analytical CPU microkernel blocking and x86-64 AVX-VNNI MoE assembly | cuda | ref, web, code, measured, derived, candidate |
+| [BIB-053](bibliography/BIB-053.md) | CUDA device-side graph conditional nodes and dynamic control flow | cuda | web, code, derived, candidate |
+| [BIB-054](bibliography/BIB-054.md) | Low-latency Linux io_uring setup and active-row PCIe handshake compaction | cuda | web, code, derived, candidate |
+| [BIB-055](bibliography/BIB-055.md) | Base-2 online softmax, lazy rescaling, and SFU-aware FlashAttention | cuda | web, code, derived, candidate |
+| [BIB-056](bibliography/BIB-056.md) | Small-K quantized GEMM scheduling, block alignment, and inline Q8_1 fusion | cuda | web, code, derived, candidate |
+| [BIB-057](bibliography/BIB-057.md) | MoE routing skewness, auxiliary-loss-free balancing, and memory-constrained pipelining | model | web, code, derived, candidate |
+| [BIB-058](bibliography/BIB-058.md) | Asynchronous decode scheduling, inter-graph host overlap, and chunked prefill | method | web, code, derived, candidate |
+| [BIB-059](bibliography/BIB-059.md) | Parallel GPU radix top-k and fused sparse indexer selection | cuda | web, code, measured, derived, candidate |
+| [BIB-060](bibliography/BIB-060.md) | Narrow-batch quantized Tensor Core GEMM and lookup-table dequantization | cuda | web, code, derived, candidate |
+| [BIB-061](bibliography/BIB-061.md) | Sparse MoE dispatch, GPU cache assignment, and scatter-reduce combine | cuda | web, code, measured, derived, candidate |
+| [BIB-062](bibliography/BIB-062.md) | Analytical CPU microkernel blocking and x86-64 AVX-VNNI MoE assembly | cuda | ref, code, measured, derived, candidate |
 | [BIB-063](bibliography/BIB-063.md) | Memory-bound operator fusion for RMSNorm, hyper-connections, and RoPE | cuda | ref, web, code, derived, candidate |
-| [BIB-064](bibliography/BIB-064.md) | SIMD bitset scanning, vectorized KV masking, and multi-block GPU reductions | cuda | ref, web, code, measured, derived, candidate |
+| [BIB-064](bibliography/BIB-064.md) | SIMD bitset scanning, vectorized KV masking, and multi-block GPU reductions | cuda | ref, code, measured, derived, candidate |
 | [BIB-065](bibliography/BIB-065.md) | Multi-word BF16x3 Tensor Core emulation and compact shared-memory recurrence | cuda | ref, web, code, derived, candidate |
 | [BIB-066](bibliography/BIB-066.md) | Selective state-space depthwise convolutions and replay buffering | model | web, code, derived, candidate |
 | [BIB-067](bibliography/BIB-067.md) | Multi-head n-gram feature hashing for Per-Layer Embeddings | model | ref, web, code, derived, candidate |
@@ -80,7 +80,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-073](bibliography/BIB-073.md) | Adjacent causal injection through depth for block-parallel drafters | spec | web, code, derived, candidate |
 | [BIB-074](bibliography/BIB-074.md) | Speculative activation utility for heterogeneous CPU-GPU MoE offloading | cuda | web, code, derived, candidate |
 | [BIB-075](bibliography/BIB-075.md) | Gated DeltaNet state-drift KV cache retention | kv | web, code, derived, candidate |
-| [BIB-076](bibliography/BIB-076.md) | Dual-memory quantization asymmetry in hybrid linear-attention LLMs | kv | web, code, derived |
+| [BIB-076](bibliography/BIB-076.md) | Dual-memory quantization asymmetry in hybrid linear-attention LLMs | kv | ref, web, code, derived |
 | [BIB-077](bibliography/BIB-077.md) | Grammar-as-a-Drafter and agentic structured speculative decoding | spec | web, code, derived, candidate |
 | [BIB-078](bibliography/BIB-078.md) | Native-exact CPU-GPU MoE parity and tensor-granularity scheduling | cuda | web, code, derived, candidate |
 | [BIB-079](bibliography/BIB-079.md) | CUDA-Graph-aware speculative budgeting and draft-verify overlap | spec | web, code, derived, candidate |
