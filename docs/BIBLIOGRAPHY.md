@@ -1,6 +1,6 @@
 # Bibliography and Scientific Context Registry
 
-This index catalogs the 66 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
+This index catalogs the 69 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
 
 Scopes: `cuda` (CUDA/CPU backend and runtime), `model` (Qwen4/DFlash2 architecture), `quant` (active weight/activation formats), `kv` (KV cache and 3-tier memory), `spec` (DFlash2 speculative decoding), `method` (roofline, benchmarking, and numerical verification).
 
@@ -76,6 +76,9 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-069](bibliography/BIB-069.md) | Aho-Corasick multi-pattern control and zero-readback reasoning budgets | spec | ref, code, derived, candidate |
 | [BIB-070](bibliography/BIB-070.md) | Hyper-connections, dual-expert SwiGLU fusion, and HC-aligned speculation | model | web, code, derived, candidate |
 | [BIB-071](bibliography/BIB-071.md) | Work-centric Stream-K decomposition and partial-sum rounding semantics | cuda | web, code, derived, candidate |
+| [BIB-072](bibliography/BIB-072.md) | Throughput-aware speculative verification for hybrid GDN-MoE models | spec | web, code, derived, candidate |
+| [BIB-073](bibliography/BIB-073.md) | Adjacent causal injection through depth for block-parallel drafters | spec | web, code, derived, candidate |
+| [BIB-074](bibliography/BIB-074.md) | Speculative activation utility for heterogeneous CPU-GPU MoE offloading | cuda | web, code, derived, candidate |
 
 ## Active Subsystem Context Map
 
@@ -83,11 +86,11 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 |---|---|---|---|
 | Silicon roofline and host interconnect | `BIB-001`, `BIB-023`, `BIB-030`, `BIB-037`, `BIB-044` | `DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-021`, `DEF-044` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cpu/moe-fast/` |
 | Sparse attention (QSA) and host KV window | `BIB-002`, `BIB-006`, `BIB-011`, `BIB-016`, `BIB-020`, `BIB-044`, `BIB-047`, `BIB-048`, `BIB-051`, `BIB-055`, `BIB-059`, `BIB-064` | `DEF-025`, `DEF-033`, `DEF-035`, `DEF-038`, `DEF-040`, `DEF-045`, `DEF-046`, `DEF-048`, `DEF-050` | `src/models/qwen4exp-qsa.cpp`, `src/memory/`, `ggml/src/ggml-cuda/attention/` |
-| Gated DeltaNet (`F32` recurrent state) | `BIB-003`, `BIB-018`, `BIB-019`, `BIB-046`, `BIB-048`, `BIB-065`, `BIB-066` | `DEF-005`, `DEF-007`, `DEF-016` | `src/models/qwen4exp-gdn.cpp`, `src/memory/nano-memory-recurrent.cpp`, `ggml/src/ggml-cuda/recurrent/` |
-| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034`, `BIB-035`, `BIB-036`, `BIB-037`, `BIB-050`, `BIB-054`, `BIB-057`, `BIB-061`, `BIB-062` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
+| Gated DeltaNet (`F32` recurrent state) | `BIB-003`, `BIB-018`, `BIB-019`, `BIB-046`, `BIB-048`, `BIB-065`, `BIB-066`, `BIB-072` | `DEF-005`, `DEF-007`, `DEF-016` | `src/models/qwen4exp-gdn.cpp`, `src/memory/nano-memory-recurrent.cpp`, `ggml/src/ggml-cuda/recurrent/` |
+| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034`, `BIB-035`, `BIB-036`, `BIB-037`, `BIB-050`, `BIB-054`, `BIB-057`, `BIB-061`, `BIB-062`, `BIB-074` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
 | Hyper-connections (`dsv4_hc`) and `io_uring` PLE | `BIB-005`, `BIB-008`, `BIB-034`, `BIB-049`, `BIB-050`, `BIB-054`, `BIB-060`, `BIB-063`, `BIB-067`, `BIB-070` | `DEF-001`, `DEF-016`, `DEF-017`, `DEF-020`, `DEF-047`, `DEF-052`, `DEF-053`, `DEF-056`, `DEF-058` | `src/models/qwen4exp-{ple,graph}.cpp`, `src/model/nano-mmap.cpp`, `ggml/src/ggml-cuda/elementwise/dsv4-hc.cu`, `ggml/src/ggml-cuda/speculative/ple-sync.cu` |
 | Active quantization and GEMM/GEMV kernels | `BIB-007`..`BIB-010`, `BIB-013`, `BIB-032`, `BIB-037`, `BIB-043`, `BIB-049`, `BIB-056`, `BIB-060`, `BIB-062`, `BIB-063`, `BIB-065`, `BIB-071` | `DEF-002`, `DEF-005`, `DEF-007`, `DEF-021`, `DEF-023`, `DEF-026`, `DEF-041`, `DEF-047`, `DEF-055`, `DEF-057`, `DEF-058` | `ggml/src/core/ggml-quants.c`, `ggml/src/ggml-cuda/matmul/`, `ggml/src/ggml-cpu/quants/` |
-| `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026`, `BIB-038`, `BIB-039`, `BIB-040`, `BIB-041`, `BIB-052`, `BIB-068`, `BIB-069`, `BIB-070` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
+| `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026`, `BIB-038`, `BIB-039`, `BIB-040`, `BIB-041`, `BIB-052`, `BIB-068`, `BIB-069`, `BIB-070`, `BIB-072`, `BIB-073` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
 | CUDA graphs, primitives, and verification | `BIB-013`, `BIB-014`, `BIB-024`, `BIB-029`, `BIB-031`, `BIB-033`, `BIB-042`, `BIB-045`, `BIB-049`, `BIB-053`, `BIB-058`, `BIB-059`, `BIB-064` | `DEF-009`, `DEF-031`, `DEF-036`, `DEF-040`, `DEF-048`, `DEF-049`, `DEF-053`, `DEF-056`..`DEF-058` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cuda/elementwise/`, `src/runtime/`, `tools/perplexity/` |
 
 ## Active Research Directions
@@ -114,6 +117,9 @@ Open ideas that respect the engine invariants (untouched `UD-Q4_K_XL` weights, K
 18. **State-aware GPU `backend_sampling` with `--reasoning-budget` (`BIB-069`):** keep GPU sampling enabled in `IDLE`/`COUNTING`/`DONE` passthrough states and inject `forced_tokens[force_pos]` directly in `FORCING` without reading back `7.95 MiB` logits per round.
 19. **HC-aligned future drafter conditioning (`BIB-070`):** track `HyperDFlash` (`arXiv:2606.26744`) pre-collapse HC conditioning + inherited `hc_head` reduction for future `DFlash v10+` checkpoints (`OUT OF INVARIANT` on current `DFlash v9 Q4_K`).
 20. **`FP32`-clean Stream-K `BF16` partial accumulation (`BIB-071`):** if `nsys` confirms `mul_mat_q_stream_k_fixup` is worth fusing (`BIB-043`), retain the final CTA's partial sum in `FP32` registers before casting to `BF16` `dst`.
+21. **Layer-0 router-observed marginal-token pruning (`BIB-072`):** verify correlation between Layer-0 `cache_assign_ptx` misses and total 40-layer misses using `"MCT1"` traces (`src/moe/moe-cache-copy.cpp`), then test a lossless `HybridSpec` gate dropping tail token $\gamma + 1$ before executing Layer-0 experts.
+22. **Depth-wise adjacent causal injection for future drafters (`BIB-073`):** track `DSpine` (`arXiv:2609.36173`) layer-wise adjacent causal injection alongside `HyperDFlash` (`BIB-070`) as an evaluation criterion for future `DFlash v10+` checkpoints (`OUT OF INVARIANT` on current `DFlash v9 Q4_K`).
+23. **CPU-GPU MoE share sweep ahead of online `MoE-SpAc` balancing (`BIB-074`):** sweep static `--moe-cache-cpu-share` across `{0.5, 0.6, 0.7, 0.8, 0.9}` on all 4 workloads at 190k (`ABBA`) before prototyping a damped online controller (preserving `DEF-030`).
 
 ## Ruled Out on This Hardware
 
