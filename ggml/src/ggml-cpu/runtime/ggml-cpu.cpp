@@ -600,6 +600,8 @@ struct ggml_cpu_moe_fast {
     using job_fn_t = void (*)(int chunk, const void * arg);
 
     int req_threads = 0;
+    bool topo_ready = false;
+    moe_fast_topology topo_cached;
     std::vector<std::thread> workers;
     alignas(64) std::atomic<uint64_t> gen{0};       // odd while a job is open
     alignas(64) std::atomic<int>      n_inside{0};  // workers that may read the job
@@ -633,6 +635,7 @@ struct ggml_cpu_moe_fast {
             w.join();
         }
         workers.clear();
+        req_threads = 0;
         stop.store(false);
     }
 
@@ -640,13 +643,23 @@ struct ggml_cpu_moe_fast {
         if (n_threads == req_threads) {
             return;
         }
+        if (!topo_ready) {
+            topo_cached = moe_fast_detect_topology();
+            topo_ready  = true;
+        }
+        // one worker per fast core, the caller is one more
+        const int target_workers = topo_cached.cores.empty()
+            ? std::max(0, n_threads - 1)
+            : std::min<int>(n_threads, (int) topo_cached.cores.size());
+        if (req_threads > 0 && target_workers == (int) workers.size()) {
+            req_threads = n_threads;
+            return;
+        }
         shutdown();
         req_threads = n_threads;
-        const moe_fast_topology topo = moe_fast_detect_topology();
-        // one worker per fast core, the caller is one more
-        const int n_workers = topo.cores.empty() ? n_threads - 1 : std::min<int>(n_threads, topo.cores.size());
-        for (int t = 0; t < n_workers; ++t) {
-            workers.emplace_back(&ggml_cpu_moe_fast::work, this, topo.cores.empty() ? std::vector<int>() : topo.cores[t]);
+        for (int t = 0; t < target_workers; ++t) {
+            workers.emplace_back(&ggml_cpu_moe_fast::work, this,
+                topo_cached.cores.empty() ? std::vector<int>() : topo_cached.cores[t]);
         }
     }
 
@@ -667,26 +680,34 @@ struct ggml_cpu_moe_fast {
             pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs);
         }
         uint64_t seen = 0;
-        const auto is_new = [&]() { return gen.load() % 2 == 1 && gen.load() != seen; };
+        const auto is_new = [&]() {
+            const uint64_t g = gen.load(std::memory_order_acquire);
+            return (g & 1u) != 0 && g != seen;
+        };
         while (!stop.load(std::memory_order_relaxed)) {
-            for (int spin = 0; spin < MOE_FAST_SPIN && !is_new() && !stop.load(std::memory_order_relaxed); ++spin) {
+            bool found = false;
+            for (int spin = 0; spin < MOE_FAST_SPIN && !stop.load(std::memory_order_relaxed); ++spin) {
+                if (is_new()) {
+                    found = true;
+                    break;
+                }
                 moe_fast_relax();
             }
-            if (!is_new()) {
+            if (!found) {
                 std::unique_lock<std::mutex> lk(mtx);
-                sleeping.fetch_add(1);
-                cv.wait(lk, [&]() { return stop.load() || is_new(); });
-                sleeping.fetch_sub(1);
+                sleeping.fetch_add(1, std::memory_order_seq_cst);
+                cv.wait(lk, [&]() { return stop.load(std::memory_order_relaxed) || is_new(); });
+                sleeping.fetch_sub(1, std::memory_order_seq_cst);
                 continue;
             }
             // the job stays open for a worker that is inside and has seen it open after that
-            n_inside.fetch_add(1);
-            const uint64_t g = gen.load();
-            if (g % 2 == 1) {
+            n_inside.fetch_add(1, std::memory_order_seq_cst);
+            const uint64_t g = gen.load(std::memory_order_seq_cst);
+            if ((g & 1u) != 0 && g != seen) {
                 seen = g;
                 take_chunks();
             }
-            n_inside.fetch_sub(1);
+            n_inside.fetch_sub(1, std::memory_order_seq_cst);
         }
     }
 
@@ -696,8 +717,8 @@ struct ggml_cpu_moe_fast {
         n_chunks = n;
         next.store(0);
         n_done.store(0);
-        gen.fetch_add(1);
-        if (sleeping.load() > 0) {
+        gen.fetch_add(1, std::memory_order_seq_cst);
+        if (sleeping.load(std::memory_order_seq_cst) > 0) {
             std::lock_guard<std::mutex> lk(mtx);
             cv.notify_all();
         }
@@ -705,8 +726,8 @@ struct ggml_cpu_moe_fast {
         while (n_done.load(std::memory_order_acquire) < n) {
             moe_fast_relax();
         }
-        gen.fetch_add(1);
-        while (n_inside.load() > 0) {
+        gen.fetch_add(1, std::memory_order_seq_cst);
+        while (n_inside.load(std::memory_order_seq_cst) > 0) {
             moe_fast_relax();
         }
     }

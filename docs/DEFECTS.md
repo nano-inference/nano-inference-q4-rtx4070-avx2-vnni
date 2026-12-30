@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (43 active entries: 29 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (44 active entries: 30 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -64,3 +64,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-057](defects/DEF-057.md) | 2026-12-29 | repo-wide refactor, dead-code elimination (-383k LOC, 73->34 MiB), monolith decomposition, 0-warning audit, and 190k zero-regression verification | FIXED |
 | [DEF-058](defects/DEF-058.md) | 2026-12-30 | deep dead-code elimination (-44k LOC, 33.9->30.5 MiB), layer DAG decoupling, single-implementation collapse, 0-warning audit, and 190k zero-regression verification | FIXED |
 | [DEF-059](defects/DEF-059.md) | 2026-12-30 | sparse `Q8_0` KV bitset row deduplication in FlashAttention prefill (`15.5x` faster dequant `7.67 s -> 0.49 s`, `-11.33%` 22.9k TTFT, `0` extra VRAM, `4/4` + `8/8` exact SHA parity) | FIXED |
+| [DEF-060](defects/DEF-060.md) | 2026-12-30 | ggml-cpu, eliminate `ggml_cpu_moe_fast::resize()` thread-pool thrash on `6 <-> 10` transitions + single-load `is_new` (`Layer-0 host_call_wait_ptx 97.58 -> 39.49 us`, `6.5x-9.2x` less wait under load, `+1.51%` idle Suite A, `+1.03%` Suite B, `8/8` parity) | FIXED |
