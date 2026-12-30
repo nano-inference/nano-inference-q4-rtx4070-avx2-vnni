@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -234,6 +235,89 @@ static void check_mlock(testing & t, const std::filesystem::path & path) {
     t.assert_equal("the same pages for some bytes more", before + long(page/1024), locked_kib());
 }
 
+static void check_row_reader(testing & t, const std::filesystem::path & path) {
+    constexpr size_t base_offs  = 4096 + 13;
+    constexpr size_t row_bytes  = 128;
+    constexpr size_t row_stride = 200;
+    const std::vector<int32_t> rows_scattered = { 17, 3, 42, 0, 9, 128, 7, 63, 21, 5, 19, 1, 31, 88, 12, 4 };
+
+    nano_file_row_reader reader(path.string().c_str(), base_offs);
+    if (!reader.valid()) {
+        t.skip("io_uring row reader unavailable");
+        return;
+    }
+
+    // 1. Synchronous read_rows with non-zero base_offs, row_stride > row_bytes, and scattered rows.
+    std::vector<uint8_t> sync_buf(rows_scattered.size() * row_bytes);
+    t.assert_true("read_rows returns true",
+                  reader.read_rows(sync_buf.data(), row_bytes, row_stride, rows_scattered.data(), rows_scattered.size()));
+    for (size_t i = 0; i < rows_scattered.size(); ++i) {
+        const size_t off = base_offs + (size_t) rows_scattered[i] * row_stride;
+        t.assert_true("read_rows payload parity", matches(sync_buf.data() + i * row_bytes, off, row_bytes));
+    }
+
+    // 2. Sequential ping-pong async rounds (seq = 1..16) with 64-byte aligned staging buffer.
+    aligned_buffer staging(64, nano_file_row_reader::ASYNC_BUF_BYTES);
+    if (!t.assert_true("allocate 64B-aligned async buffer", staging.data != nullptr)) {
+        return;
+    }
+    t.assert_true("init_async returns true", reader.init_async(staging.data, nano_file_row_reader::ASYNC_BUF_BYTES));
+    auto * base = static_cast<uint8_t *>(staging.data);
+    auto * hdr  = reinterpret_cast<int32_t *>(base);
+
+    auto wait_bell = [&](int32_t target) {
+        while ((int32_t) (__atomic_load_n(&hdr[1], __ATOMIC_ACQUIRE) - target) < 0) {
+            std::this_thread::yield();
+        }
+    };
+    auto check_slot = [&](int32_t seq, const std::vector<int32_t> & rows) {
+        const size_t slot_off = nano_file_row_reader::ASYNC_HEADER_BYTES +
+                ((seq & 1) ? nano_file_row_reader::ASYNC_SLOT_BYTES : 0);
+        const uint8_t * slot = base + slot_off;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const size_t off = base_offs + (size_t) rows[i] * row_stride;
+            if (!matches(slot + i * row_bytes, off, row_bytes)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (int32_t seq = 1; seq <= 16; ++seq) {
+        std::vector<int32_t> rows(rows_scattered.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+            rows[i] = rows_scattered[(i + (size_t) seq) % rows_scattered.size()] + seq * 3;
+        }
+        t.assert_true("submit_async sequential", reader.submit_async(row_bytes, row_stride, rows.data(), rows.size()));
+        t.assert_equal("hdr[0] updated", seq, __atomic_load_n(&hdr[0], __ATOMIC_ACQUIRE));
+        wait_bell(seq);
+        t.assert_true("sequential slot payload parity", check_slot(seq, rows));
+        __atomic_store_n(&hdr[2], seq, __ATOMIC_RELEASE);
+    }
+
+    // 3. Pipelined 2-in-flight rounds (seq submitted while hdr[2] == seq - 2, matching DEF-056).
+    int32_t cur_seq = __atomic_load_n(&hdr[0], __ATOMIC_ACQUIRE);
+    std::vector<int32_t> rows_a(rows_scattered.size());
+    std::vector<int32_t> rows_b(rows_scattered.size());
+    for (int32_t round = 0; round < 6; ++round) {
+        for (size_t i = 0; i < rows_a.size(); ++i) {
+            rows_a[i] = 200 + round * 17 + (int32_t) i * 3;
+            rows_b[i] = 400 + round * 19 + (int32_t) i * 5;
+        }
+        const int32_t seq_a = cur_seq + 1;
+        const int32_t seq_b = cur_seq + 2;
+        t.assert_true("submit_async pipe A", reader.submit_async(row_bytes, row_stride, rows_a.data(), rows_a.size()));
+        // Submit seq_b BEFORE advancing hdr[2] to seq_a (hdr[2] == cur_seq == seq_b - 2).
+        t.assert_true("submit_async pipe B", reader.submit_async(row_bytes, row_stride, rows_b.data(), rows_b.size()));
+        wait_bell(seq_b);
+        t.assert_true("pipe slot A uncorrupted", check_slot(seq_a, rows_a));
+        __atomic_store_n(&hdr[2], seq_a, __ATOMIC_RELEASE);
+        t.assert_true("pipe slot B uncorrupted", check_slot(seq_b, rows_b));
+        __atomic_store_n(&hdr[2], seq_b, __ATOMIC_RELEASE);
+        cur_seq = seq_b;
+    }
+}
+
 int main() {
     testing t;
     temporary_file test_file;
@@ -245,5 +329,6 @@ int main() {
     t.test("nano_file.direct_fallback", [&] (testing & t) { check_direct_io_fallback(t, test_file.path); });
     t.test("nano_mmap", [&] (testing & t) { check_mmap(t, test_file.path); });
     t.test("nano_mlock", [&] (testing & t) { check_mlock(t, test_file.path); });
+    t.test("nano_file_row_reader", [&] (testing & t) { check_row_reader(t, test_file.path); });
     return t.summary();
 }

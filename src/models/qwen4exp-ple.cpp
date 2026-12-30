@@ -34,7 +34,9 @@ public:
 
     // scratch, reused across set_input() calls
     std::vector<nano_token> prev;
-    std::vector<uint8_t>     row_data;
+    std::vector<uint8_t>    row_data;
+    std::vector<int32_t>    idx;
+    std::vector<int64_t>    ctx;
 };
 
 void llm_graph_input_qwen4exp_ple::set_input(const nano_ubatch * ubatch) {
@@ -58,7 +60,8 @@ void llm_graph_input_qwen4exp_ple::set_input(const nano_ubatch * ubatch) {
     const int64_t eos      = hparams.ple_eos_token_id;
     const int64_t n_prev   = n_gram - 1;
 
-    std::vector<int32_t> idx(n_heads * n_tokens);
+    idx.resize(n_heads * n_tokens);
+    ctx.resize(n_gram);
 
     for (int64_t i = 0; i < n_tokens; ++i) {
         // the preceding tokens would be ambiguous, see get_prev_tokens()
@@ -86,7 +89,6 @@ void llm_graph_input_qwen4exp_ple::set_input(const nano_ubatch * ubatch) {
         // an EOS in the window resets everything at or before it
         // a missing predecessor (before the sequence start, or no cached cell) reads as EOS
         // the EOS of the token itself does not cut its own context, as in the reference
-        std::vector<int64_t> ctx(n_gram);
         ctx[0] = tok_of(i);
         bool cut = false;
         for (int64_t s = 1; s < n_gram; ++s) {

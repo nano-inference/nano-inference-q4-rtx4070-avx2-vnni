@@ -627,6 +627,7 @@ struct nano_file_row_reader::impl {
     int    ring_fd   = -1;
     size_t base_offs = 0;
     bool   fixed_fd  = false;
+    bool   fixed_buf = false;
 
     void * sq_ptr    = MAP_FAILED;
     void * cq_ptr    = MAP_FAILED;
@@ -649,15 +650,17 @@ struct nano_file_row_reader::impl {
 
     // Async overlap state (2-slot ping-pong in pinned device-mapped memory).
     // Header layout at async_base (64-byte aligned):
-    //   int32_t expect = async_base[0]  (written by CPU submit_async before GPU launch)
-    //   int32_t bell   = async_base[1]  (written by CPU reaper thread once io_uring finishes)
+    //   int32_t expect   = async_base[0]  (written by CPU submit_async before GPU launch)
+    //   int32_t bell     = async_base[1]  (written by CPU submit_async/reaper once io_uring finishes)
+    //   int32_t gpu_done = async_base[2]  (written by GPU ple_sync_dequant_iq4_nl_ptx after SMEM copy)
     //   slot 0 payload at async_base + ASYNC_HEADER_BYTES
     //   slot 1 payload at async_base + ASYNC_HEADER_BYTES + ASYNC_SLOT_BYTES
     void *   async_base   = nullptr;
     size_t   async_sz     = 0;
     mutable int32_t  async_seq    = 0;
-    mutable bool     async_busy   = false;
+    mutable std::atomic<bool> async_busy{false};
     mutable uint32_t async_count  = 0;
+    mutable uint32_t async_total  = 0;
     mutable size_t   async_rbytes = 0;
     mutable size_t   async_rstr   = 0;
     mutable int32_t  async_cur_seq = 0;
@@ -727,7 +730,8 @@ struct nano_file_row_reader::impl {
         cq_mask = (uint32_t *) (cb + p.cq_off.ring_mask);
         cqes    = (struct io_uring_cqe *) (cb + p.cq_off.cqes);
 
-#if defined(SYS_io_uring_register) && defined(IORING_REGISTER_FILES)
+#if defined(SYS_io_uring_register)
+        // IORING_REGISTER_FILES is an enum constant in <linux/io_uring.h>, not a preprocessor macro.
         if (syscall(SYS_io_uring_register, ring_fd, IORING_REGISTER_FILES, &fd, 1u) == 0) {
             fixed_fd = true;
         }
@@ -747,6 +751,12 @@ struct nano_file_row_reader::impl {
 
     void cleanup() {
         stop_reaper();
+#if defined(SYS_io_uring_register)
+        if (fixed_buf && ring_fd >= 0) {
+            (void) syscall(SYS_io_uring_register, ring_fd, IORING_UNREGISTER_BUFFERS, NULL, 0u);
+            fixed_buf = false;
+        }
+#endif
         async_base = nullptr;
         async_sz   = 0;
         if (sqes != nullptr) {
@@ -797,35 +807,37 @@ struct nano_file_row_reader::impl {
 
     void reap_loop() {
         for (;;) {
-            uint32_t count = 0;
+            uint32_t remaining = 0;
+            uint32_t total = 0;
             size_t   rbytes = 0;
             size_t   rstr = 0;
             int32_t  seq = 0;
             uint8_t * dst = nullptr;
             {
                 std::unique_lock<std::mutex> lk(reap_mtx);
-                reap_cv.wait(lk, [&] { return reap_stop || async_busy; });
-                if (reap_stop && !async_busy) {
+                reap_cv.wait(lk, [&] { return reap_stop || async_busy.load(std::memory_order_acquire); });
+                if (reap_stop && !async_busy.load(std::memory_order_acquire)) {
                     return;
                 }
-                count  = async_count;
-                rbytes = async_rbytes;
-                rstr   = async_rstr;
-                seq    = async_cur_seq;
-                dst    = async_cur_dst;
+                remaining = async_count;
+                total     = async_total;
+                rbytes    = async_rbytes;
+                rstr      = async_rstr;
+                seq       = async_cur_seq;
+                dst       = async_cur_dst;
             }
 
             const uint32_t cmask = *cq_mask;
             uint32_t completed = 0;
-            while (completed < count) {
-                long ret = syscall(SYS_io_uring_enter, ring_fd, 0u, count - completed,
+            while (completed < remaining) {
+                long ret = syscall(SYS_io_uring_enter, ring_fd, 0u, remaining - completed,
                                    IORING_ENTER_GETEVENTS, NULL, 0);
                 if (ret < 0 && errno == EINTR) {
                     continue;
                 }
                 if (ret < 0) {
                     // Fallback: read all rows synchronously via pread so GPU wait never stalls.
-                    for (uint32_t i = 0; i < count; ++i) {
+                    for (uint32_t i = 0; i < total; ++i) {
                         (void) pread_row(dst + i * rbytes, rbytes, rstr, async_rows[i]);
                     }
                     break;
@@ -851,7 +863,7 @@ struct nano_file_row_reader::impl {
 
             {
                 std::lock_guard<std::mutex> lk(reap_mtx);
-                async_busy = false;
+                async_busy.store(false, std::memory_order_release);
             }
             done_cv.notify_all();
         }
@@ -867,6 +879,14 @@ struct nano_file_row_reader::impl {
             return true;
         }
         std::memset(mapped_host_buf, 0, nano_file_row_reader::ASYNC_HEADER_BYTES);
+#if defined(SYS_io_uring_register)
+        if (!fixed_buf) {
+            struct iovec iov = { mapped_host_buf, buf_size };
+            if (syscall(SYS_io_uring_register, ring_fd, IORING_REGISTER_BUFFERS, &iov, 1u) == 0) {
+                fixed_buf = true;
+            }
+        }
+#endif
         async_base = mapped_host_buf;
         async_sz   = buf_size;
         reap_stop  = false;
@@ -879,11 +899,11 @@ struct nano_file_row_reader::impl {
     }
 
     void wait_async() const {
-        if (async_base == nullptr) {
+        if (async_base == nullptr || !async_busy.load(std::memory_order_acquire)) {
             return;
         }
         std::unique_lock<std::mutex> lk(reap_mtx);
-        done_cv.wait(lk, [&] { return !async_busy; });
+        done_cv.wait(lk, [&] { return !async_busy.load(std::memory_order_acquire); });
     }
 
     bool submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
@@ -914,7 +934,12 @@ struct nano_file_row_reader::impl {
             const uint32_t slot = tail & smask;
             struct io_uring_sqe * sqe = &sqes[slot];
             std::memset(sqe, 0, sizeof(*sqe));
-            sqe->opcode    = IORING_OP_READ;
+            if (fixed_buf) {
+                sqe->opcode    = IORING_OP_READ_FIXED;
+                sqe->buf_index = 0;
+            } else {
+                sqe->opcode    = IORING_OP_READ;
+            }
             sqe->flags     = fixed_fd ? IOSQE_FIXED_FILE : 0;
             sqe->fd        = fixed_fd ? 0 : fd;
             sqe->off       = (uint64_t) (base_offs + (size_t) rows[i] * row_stride);
@@ -952,15 +977,43 @@ struct nano_file_row_reader::impl {
             return true;
         }
 
+        // Fast-reap buffered page-cache reads that already completed inline during submit,
+        // avoiding reap_mtx, async_rows copy, reap_thread wakeup, and a second GETEVENTS syscall.
+        uint32_t completed = 0;
+        {
+            const uint32_t cmask = *cq_mask;
+            uint32_t head  = *cq_head;
+            uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+            while (head != ctail && completed < count) {
+                const struct io_uring_cqe & cqe = cqes[head & cmask];
+                if (cqe.res != (int32_t) row_bytes) {
+                    const size_t idx_i = (size_t) cqe.user_data;
+                    const size_t got   = cqe.res > 0 ? (size_t) cqe.res : 0;
+                    (void) pread_row(dst + idx_i * row_bytes, row_bytes, row_stride, rows[idx_i], got);
+                }
+                head++;
+                completed++;
+            }
+            if (completed > 0) {
+                __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
+            }
+            if (completed == count) {
+                std::atomic_thread_fence(std::memory_order_release);
+                __atomic_store_n(&hdr[1], seq, __ATOMIC_RELEASE);
+                return true;
+            }
+        }
+
         {
             std::lock_guard<std::mutex> lk(reap_mtx);
             async_rows.assign(rows, rows + count);
-            async_count   = count;
+            async_total   = count;
+            async_count   = count - completed;
             async_rbytes  = row_bytes;
             async_rstr    = row_stride;
             async_cur_seq = seq;
             async_cur_dst = dst;
-            async_busy    = true;
+            async_busy.store(true, std::memory_order_release);
         }
         reap_cv.notify_one();
         return true;
