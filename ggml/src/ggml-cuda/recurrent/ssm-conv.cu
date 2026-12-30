@@ -1,0 +1,324 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "convert.cuh"
+#include "ssm-conv.cuh"
+#include "unary.cuh"
+
+// the d_conv weights of row r, with one float4 load if the rows are 4 aligned floats
+template <size_t d_conv>
+static __device__ __forceinline__ void ssm_conv_load_w(float (&w)[d_conv], const float * w_block, const int r, const int stride_w) {
+    if constexpr (d_conv == 4) {
+        if (stride_w == 4 && (((uintptr_t) w_block & 15) == 0)) {
+            const float4 w4 = reinterpret_cast<const float4 *>(w_block)[r];
+            w[0] = w4.x;
+            w[1] = w4.y;
+            w[2] = w4.z;
+            w[3] = w4.w;
+            return;
+        }
+    }
+#pragma unroll
+    for (size_t j = 0; j < d_conv; j++) {
+        w[j] = w_block[r * stride_w + j];
+    }
+}
+
+// store_y(i, b + sum_j x_at(i + j)*w[j]) for i in [i0, i1), a window of d_conv values slides over x
+template <size_t d_conv, typename idx_t, typename x_at_t, typename store_y_t>
+static __device__ __forceinline__ void ssm_conv_rows(
+        const float (&w)[d_conv], const float b, const idx_t i0, const idx_t i1, const x_at_t & x_at, const store_y_t & store_y) {
+    if (i0 >= i1) {
+        return;
+    }
+    float x[d_conv];
+#pragma unroll
+    for (size_t j = 0; j < d_conv - 1; j++) {
+        x[j] = x_at(i0 + j);
+    }
+    for (idx_t i = i0; i < i1; i++) {
+        x[d_conv - 1] = x_at(i + d_conv - 1);
+        float sumf = b;
+#pragma unroll
+        for (size_t j = 0; j < d_conv; j++) {
+            sumf = fmaf(x[j], w[j], sumf);
+        }
+        store_y(i, sumf);
+#pragma unroll
+        for (size_t j = 0; j < d_conv - 1; j++) {
+            x[j] = x[j + 1];
+        }
+    }
+}
+
+// T: the type of the input and the result, the weights and the bias are F32
+template <typename T, bool apply_silu, size_t split_d_inner, size_t d_conv>
+static __global__ void ssm_conv(const T * src0_ptr, const float * src1_ptr,
+                                const float * bias_ptr,
+                                const int src0_nb0, const int src0_nb1, const int src0_nb2, const int src1_nb1,
+                                T * dst_ptr, const int dst_nb0, const int dst_nb1, const int dst_nb2,
+                                const int64_t n_t) {
+    const T     * __restrict__ src0 = src0_ptr;
+    const float * __restrict__ src1 = src1_ptr;
+    const float * __restrict__ bias = bias_ptr;
+    T           * __restrict__ dst  = dst_ptr;
+    GGML_UNUSED(src0_nb0);
+    const int tid  = threadIdx.x;
+    const int bidx = blockIdx.x;
+    const int bidy = blockIdx.y;
+
+    const T *     x_block = (const T *) ((const char *) src0 + bidx * src0_nb2 + bidy * split_d_inner * src0_nb1);
+    const float * w_block = (const float *) ((const char *) src1 + bidy * split_d_inner * src1_nb1);
+    T *           y_block = (T *) ((char *) dst + bidx * dst_nb2 + bidy * split_d_inner * dst_nb0);
+
+    const int stride_x = src0_nb1 / sizeof(T);
+    const int stride_w = src1_nb1 / sizeof(float);
+    const int stride_y = dst_nb1 / sizeof(T);
+
+    float w[d_conv];
+    ssm_conv_load_w(w, w_block, tid, stride_w);
+
+    const float b     = bias != nullptr ? bias[bidy * split_d_inner + tid] : 0.0f;
+    const T *   x_row = x_block + (int64_t) tid * stride_x;
+    ssm_conv_rows(w, b, (int64_t) 0, n_t,
+        [&](const int64_t k) { return ggml_cuda_cast<float>(x_row[k]); },
+        [&](const int64_t i, const float sumf) { y_block[i * stride_y + tid] = ggml_cuda_cast<T>(apply_silu ? ggml_cuda_op_silu_single(sumf) : sumf); });
+}
+
+template <typename T, bool apply_silu, size_t split_d_inner, size_t d_conv, int64_t split_n_t>
+static __global__ void ssm_conv_long_token(const T * __restrict__ src0, const float * __restrict__ src1,
+                                           const float * __restrict__ bias,
+                                           const int src0_nb0, const int src0_nb1, const int src0_nb2,
+                                           const int src1_nb1, T * __restrict__ dst, const int dst_nb0,
+                                           const int dst_nb1, const int dst_nb2, const int64_t n_t) {
+    static_assert(split_d_inner == 32 && split_n_t == 32, "expected 32x32 tile for 128-thread warp-coalesced ssm_conv");
+    const int tid  = threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int bidx = blockIdx.x;
+    const int bidy = blockIdx.y;
+    const int bidz = blockIdx.z;
+
+    const T *     x_block = (const T *) ((const char *) src0 + bidx * src0_nb2 + bidy * split_d_inner * src0_nb1 +
+                                         bidz * split_n_t * src0_nb0);
+    const float * w_block = (const float *) ((const char *) src1 + bidy * split_d_inner * src1_nb1);
+    T *           y_block =
+        (T *) ((char *) dst + bidx * dst_nb2 + bidz * split_n_t * dst_nb1 + bidy * split_d_inner * dst_nb0);
+
+    const int stride_x = src0_nb1 / sizeof(T);
+    const int stride_w = src1_nb1 / sizeof(float);
+    const int stride_y = dst_nb1 / sizeof(T);
+
+    const int local_n_t       = (int) min(split_n_t, n_t - bidz * split_n_t);
+    const int valid_load_cols = (int) (d_conv - 1) + local_n_t;
+
+    constexpr int load_cols   = (int) (d_conv - 1 + split_n_t);
+    constexpr int smem_stride = load_cols | 1; // always odd -> 0 bank conflicts on lane-strided LDS
+
+    extern __shared__ float smem[];
+
+    // 4 warps load 32 rows, coalesced along the tokens
+#pragma unroll
+    for (int r = warp; r < (int) split_d_inner; r += 4) {
+        const T *     x_row = x_block + (int64_t) r * stride_x;
+        float *       s_row = smem + r * smem_stride;
+#pragma unroll
+        for (int c = lane; c < load_cols; c += 32) {
+            if (c < valid_load_cols) {
+                s_row[c] = ggml_cuda_cast<float>(x_row[c]);
+            }
+        }
+    }
+    __syncthreads();
+
+    // Each warp owns 8 output tokens across all 32 channels (lane = channel), writing 128B-coalesced y rows
+    constexpr int tokens_per_warp = (int) (split_n_t / 4);
+    const int     t_start         = warp * tokens_per_warp;
+    if (t_start >= local_n_t) {
+        return;
+    }
+    const int t_end = min(local_n_t, t_start + tokens_per_warp);
+
+    float w[d_conv];
+    ssm_conv_load_w(w, w_block, lane, stride_w);
+
+    const float   b     = bias != nullptr ? bias[bidy * split_d_inner + lane] : 0.0f;
+    const float * s_col = smem + lane * smem_stride;
+    ssm_conv_rows(w, b, t_start, t_end,
+        [&](const int k) { return s_col[k]; },
+        [&](const int t, const float sumf) { y_block[(int64_t) t * stride_y + lane] = ggml_cuda_cast<T>(apply_silu ? ggml_cuda_op_silu_single(sumf) : sumf); });
+}
+
+// the arithmetic of ssm_conv<T, true, ...>, column k of [window | x] is read from where it is stored
+// the window is rounded to T as the copy of the state to T does
+static constexpr int64_t conv_state_seg = 64;
+
+template <typename T, size_t split_d_inner, size_t d_conv>
+static __global__ void ssm_conv_state(const ggml_cuda_ssm_conv_state<T> args, const float * w_ptr, const int src1_nb1,
+                                      T * dst, const int dst_nb1, const int dst_nb2, const int64_t n_t) {
+    const int tid  = threadIdx.x;
+    const int bidx = blockIdx.x;
+    const int bidy = blockIdx.y;
+
+    const int64_t t_begin = (int64_t) blockIdx.z * conv_state_seg;
+    const int64_t t_end   = min(n_t, t_begin + conv_state_seg);
+    if (t_begin >= n_t) {
+        return;
+    }
+
+    const int64_t c = (int64_t) bidy * split_d_inner + tid;
+
+    const int stride_w = src1_nb1 / sizeof(float);
+    const int stride_y = dst_nb1 / sizeof(T);
+
+    const float * w_block = w_ptr + bidy * split_d_inner * stride_w;
+    T *           y_block = (T *) ((char *) dst + bidx * dst_nb2) + bidy * split_d_inner;
+    const float * s_seq   = args.state + bidx * args.state_ss + c * args.state_sc;
+    const T *     x_seq   = args.x + bidx * args.x_ss + c;
+
+    float w[d_conv];
+    ssm_conv_load_w(w, w_block, tid, stride_w);
+
+    // only tile 0 reads window columns, and reads them before writing the state store
+    float win[d_conv - 1];
+    if (t_begin == 0) {
+#pragma unroll
+        for (size_t j = 0; j < d_conv - 1; j++) {
+            const int64_t jc = args.cols ? args.cols[bidx * args.cols_ss + j] : j;
+            win[j] = ggml_cuda_cast<float>(ggml_cuda_cast<T>(s_seq[jc * args.state_sj]));
+        }
+    }
+
+    const auto col = [&](const int64_t k) -> float {
+        return k < (int64_t) d_conv - 1 ? win[k] : ggml_cuda_cast<float>(x_seq[(k - ((int64_t) d_conv - 1)) * args.x_st]);
+    };
+
+    ssm_conv_rows(w, 0.0f, t_begin, t_end, col, [&](const int64_t i, const float sumf) { y_block[i * stride_y + tid] = ggml_cuda_cast<T>(ggml_cuda_op_silu_single(sumf)); });
+
+    if (t_begin > 0) {
+        return;
+    }
+    float *       store = args.store + bidx * args.store_ss + c * args.store_sc;
+    const int64_t first = (int64_t) d_conv - 1 + n_t - args.n_dst;
+    for (int64_t k = 0; k < args.n_dst; k++) {
+        store[k * args.store_sj] = col(first + k);
+    }
+}
+
+template <typename T>
+void ggml_cuda_op_ssm_conv_state(ggml_backend_cuda_context & ctx, const ggml_cuda_ssm_conv_state<T> & args, const ggml_tensor * conv_w, ggml_tensor * silu_dst) {
+    const int64_t nc  = conv_w->ne[0];
+    const int64_t nr  = silu_dst->ne[0];
+    const int64_t n_t = silu_dst->ne[1];
+    const int64_t n_s = silu_dst->ne[2];
+
+    const int threads = 128;
+
+    GGML_ASSERT(nc == 4 && nr % threads == 0);
+    GGML_ASSERT(args.n_dst >= 1 && args.n_dst <= nc - 1 + n_t);
+    GGML_ASSERT(n_t <= conv_state_seg || args.n_dst <= n_t);
+    GGML_ASSERT(conv_w->type == GGML_TYPE_F32 && conv_w->nb[0] == sizeof(float));
+    GGML_ASSERT(silu_dst->nb[0] == sizeof(T));
+
+    const dim3 blocks(n_s, nr / threads, (n_t + conv_state_seg - 1) / conv_state_seg);
+    const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks, threads, 0, ctx.stream());
+    ggml_cuda_kernel_launch(ssm_conv_state<T, threads, 4>, launch_params, args, (const float *) conv_w->data, (int) conv_w->nb[1],
+                            (T *) silu_dst->data, (int) silu_dst->nb[1], (int) silu_dst->nb[2], n_t);
+}
+
+template void ggml_cuda_op_ssm_conv_state<float>(ggml_backend_cuda_context &, const ggml_cuda_ssm_conv_state<float> &, const ggml_tensor *, ggml_tensor *);
+template void ggml_cuda_op_ssm_conv_state<nv_bfloat16>(ggml_backend_cuda_context &, const ggml_cuda_ssm_conv_state<nv_bfloat16> &, const ggml_tensor *, ggml_tensor *);
+
+template <typename T, bool apply_silu>
+static void ssm_conv_cuda(const T * src0, const float * src1, const float * bias, const int src0_nb0, const int src0_nb1,
+                          const int src0_nb2, const int src1_nb1, T * dst, const int dst_nb0, const int dst_nb1,
+                          const int dst_nb2, const int64_t nc, const int64_t nr, const int64_t n_t,
+                          const int64_t n_s, cudaStream_t stream) {
+    const int threads = 128;
+    GGML_ASSERT(nr % threads == 0);
+
+    auto launch_kernel = [&](auto NC) {
+        constexpr int kNC = decltype(NC)::value;
+        if (n_t <= 32) {
+            const dim3 blocks(n_s, (nr + threads - 1) / threads, 1);
+            const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks, threads, 0, stream);
+            ggml_cuda_kernel_launch(ssm_conv<T, apply_silu, threads, kNC>, launch_params, src0, src1, bias, src0_nb0, src0_nb1,
+                                                                        src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t);
+        } else {
+            constexpr size_t  split_d_inner = 32;
+            constexpr int64_t split_n_t     = 32;
+            constexpr size_t  smem_stride   = (kNC - 1 + split_n_t) | 1;
+            dim3              blocks(n_s, (nr + split_d_inner - 1) / split_d_inner, (n_t + split_n_t - 1) / split_n_t);
+            const size_t      smem_size     = split_d_inner * smem_stride * sizeof(float);
+            ssm_conv_long_token<T, apply_silu, split_d_inner, kNC, split_n_t><<<blocks, threads, smem_size, stream>>>(
+                src0, src1, bias, src0_nb0, src0_nb1, src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t);
+        }
+    };
+
+    switch (nc) {
+        case 2:  launch_kernel(std::integral_constant<int, 2 >{}); break;
+        case 3:  launch_kernel(std::integral_constant<int, 3 >{}); break;
+        case 4:  launch_kernel(std::integral_constant<int, 4 >{}); break;
+        case 5:  launch_kernel(std::integral_constant<int, 5 >{}); break;
+        case 7:  launch_kernel(std::integral_constant<int, 7 >{}); break;
+        case 9:  launch_kernel(std::integral_constant<int, 9 >{}); break;
+        case 15: launch_kernel(std::integral_constant<int, 15>{}); break;
+        default: GGML_ABORT("Only support kernel sizes 2, 3, 4, 5, 7, 9, 15 right now.");
+    }
+}
+
+void ggml_cuda_op_ssm_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * bias_add_node, ggml_tensor * silu_dst) {
+    const struct ggml_tensor * src0 = dst->src[0];  // conv_x
+    const struct ggml_tensor * src1 = dst->src[1];  // conv1d.weight
+    const bool fuse_bias = bias_add_node != nullptr;
+    const bool fuse_silu = silu_dst != nullptr;
+
+    // bias always comes with silu.
+    GGML_ASSERT(!fuse_bias || fuse_silu);
+
+    // The bias (when fused) is the non-conv operand of the ADD node.
+    const struct ggml_tensor * bias = fuse_bias ? (bias_add_node->src[0] == dst ? bias_add_node->src[1] : bias_add_node->src[0]) : nullptr;
+
+    // When fusing, write to silu_dst (the node downstream references).
+    const struct ggml_tensor * out = fuse_silu ? silu_dst : dst;
+
+    const int64_t nc  = src1->ne[0];                // d_conv
+    const int64_t nr  = src0->ne[1];                // d_inner
+    const int64_t n_t = out->ne[1];                 // tokens per sequence
+    const int64_t n_s = out->ne[2];                 // number of sequences in the batch
+
+    GGML_ASSERT(out->ne[0] == nr);
+    GGML_ASSERT(src0->nb[0] == ggml_element_size(src0));
+    GGML_ASSERT(src1->nb[0] == sizeof(float));
+    GGML_ASSERT(src0->nb[1] == src0->ne[0] * ggml_element_size(src0));
+
+    const float * src1_d = (const float *) src1->data;
+    const float * bias_d = fuse_bias ? (const float *) bias->data : nullptr;
+    cudaStream_t  stream = ctx.stream();
+
+    GGML_ASSERT(src1->type == GGML_TYPE_F32);
+    GGML_ASSERT(out->type == src0->type);
+    if (fuse_bias) {
+        GGML_ASSERT(bias->type == GGML_TYPE_F32);
+        GGML_ASSERT(ggml_is_contiguous(bias));
+        GGML_ASSERT(ggml_nelements(bias) == nr);
+    }
+
+    auto launch = [&](auto type_tag) {
+        using T = decltype(type_tag);
+        const T * src0_d = (const T *) src0->data;
+        T *       dst_d  = (T *) out->data;
+        if (fuse_silu) {
+            ssm_conv_cuda<T, true>(src0_d, src1_d, bias_d, src0->nb[0], src0->nb[1], src0->nb[2], src1->nb[1], dst_d, out->nb[0], out->nb[1],
+                                   out->nb[2], nc, nr, n_t, n_s, stream);
+        } else {
+            ssm_conv_cuda<T, false>(src0_d, src1_d, bias_d, src0->nb[0], src0->nb[1], src0->nb[2], src1->nb[1], dst_d, out->nb[0], out->nb[1],
+                                    out->nb[2], nc, nr, n_t, n_s, stream);
+        }
+    };
+
+    switch (src0->type) {
+        case GGML_TYPE_F32:  launch(float{});       break;
+        case GGML_TYPE_BF16: launch(nv_bfloat16{}); break;
+        default: GGML_ABORT("unsupported type %s", ggml_type_name(src0->type));
+    }
+}

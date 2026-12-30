@@ -1,0 +1,35 @@
+#include "build-info.h"
+
+#include <cstdio>
+#include <string>
+
+int NANO_BUILD_NUMBER = @NANO_BUILD_NUMBER@;
+char const * NANO_COMMIT = "@NANO_BUILD_COMMIT@";
+char const * NANO_COMPILER = "@BUILD_COMPILER@";
+char const * NANO_BUILD_TARGET = "@BUILD_TARGET@";
+
+int nano_build_number(void) {
+    return NANO_BUILD_NUMBER;
+}
+
+const char * nano_commit(void) {
+    return NANO_COMMIT;
+}
+
+const char * nano_compiler(void) {
+    return NANO_COMPILER;
+}
+
+const char * nano_build_target(void) {
+    return NANO_BUILD_TARGET;
+}
+
+const char * nano_build_info(void) {
+    static std::string s = "b" + std::to_string(NANO_BUILD_NUMBER) + "-" + NANO_COMMIT;
+    return s.c_str();
+}
+
+void nano_print_build_info(const char * nano_version, FILE * stream) {
+    fprintf(stream, "version: %s (build %d, commit %s)\n", nano_version, nano_build_number(), nano_commit());
+    fprintf(stream, "built with %s for %s\n", nano_compiler(), nano_build_target());
+}

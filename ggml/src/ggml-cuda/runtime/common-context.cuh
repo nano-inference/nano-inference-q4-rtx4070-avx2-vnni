@@ -1,0 +1,722 @@
+#pragma once
+
+#include "common.cuh"
+
+#include <array>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+    static const char * cublas_get_error_str(const cublasStatus_t err) {
+        return cublasGetStatusString(err);
+    }
+
+#define CUBLAS_CHECK(err) CUDA_CHECK_GEN(err, CUBLAS_STATUS_SUCCESS, cublas_get_error_str)
+
+static const char * cu_get_error_str(CUresult err) {
+    const char * err_str;
+    cuGetErrorString(err, &err_str);
+    return err_str;
+}
+#define CU_CHECK(err) CUDA_CHECK_GEN(err, CUDA_SUCCESS, cu_get_error_str)
+
+// Checks whether the tensor's base data pointer and higher-dimensional strides are byte-aligned to `alignment` bytes.
+static bool ggml_cuda_is_aligned(const ggml_tensor * tensor, const size_t alignment) {
+    GGML_ASSERT(tensor != nullptr);
+    return (reinterpret_cast<uintptr_t>(tensor->data) % alignment) == 0 &&
+           tensor->nb[1] % alignment == 0 &&
+           tensor->nb[2] % alignment == 0 &&
+           tensor->nb[3] % alignment == 0;
+}
+
+static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
+    return ggml_is_empty(t) || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_TRANSPOSE ||
+           t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_NONE;
+}
+
+struct ggml_cuda_device_info {
+    int device_count;           
+    int driver_version;         // can be older than CUDART_VERSION
+    int runtime_version;
+
+    struct cuda_device_info {
+        int     cc;                             // compute capability
+        int     nsm;                            // number of streaming multiprocessors
+        size_t  smpb;                           // max. shared memory per block
+        size_t  smpbo;                          // max. shared memory per block (with opt-in)
+        bool    integrated;                     // Device is integrated as opposed to discrete
+        enum ggml_backend_dev_type type;        // GPU or IGPU, from cudaDeviceProp::integrated
+        bool    vmm;                            // virtual memory support
+        size_t  vmm_granularity;                // granularity of virtual memory
+        size_t  total_vram;
+        int     warp_size;                      // Number of threads in a dispatch
+        bool    supports_cooperative_launch;    // whether cooperative launch is supported
+        bool    prefer_fp32_acc;                // prefer BF16 inputs with FP32 accumulation for quantized cuBLAS
+    };
+
+    cuda_device_info devices[GGML_CUDA_MAX_DEVICES] = {};
+
+    std::array<float, GGML_CUDA_MAX_DEVICES> default_tensor_split = {};
+};
+
+const ggml_cuda_device_info & ggml_cuda_info();
+
+bool ggml_cuda_pool_debug_enabled();
+
+struct ggml_cuda_pool {
+    virtual ~ggml_cuda_pool() = default;
+
+    virtual void * alloc(size_t size, size_t * actual_size) = 0;
+    virtual void free(void * ptr, size_t size) = 0;
+};
+
+template<typename T>
+struct ggml_cuda_pool_alloc {
+    ggml_cuda_pool * pool = nullptr;
+    T * ptr = nullptr;
+    size_t actual_size = 0;
+
+    ggml_cuda_pool_alloc() = default;
+
+    explicit ggml_cuda_pool_alloc(ggml_cuda_pool & pool) : pool(&pool) {
+    }
+
+    ggml_cuda_pool_alloc(ggml_cuda_pool & pool, size_t size) : pool(&pool) {
+        alloc(size);
+    }
+
+    ~ggml_cuda_pool_alloc() {
+        if (ptr != nullptr) {
+            pool->free(ptr, actual_size);
+        }
+    }
+
+    // size is in number of elements
+    T * alloc(size_t size) {
+        GGML_ASSERT(pool != nullptr);
+        GGML_ASSERT(ptr == nullptr);
+        ptr = (T *) pool->alloc(size * sizeof(T), &this->actual_size);
+        return ptr;
+    }
+
+    T * alloc(ggml_cuda_pool & pool, size_t size) {
+        this->pool = &pool;
+        return alloc(size);
+    }
+
+    T * get() {
+        return ptr;
+    }
+
+    ggml_cuda_pool_alloc(const ggml_cuda_pool_alloc &) = delete;
+    ggml_cuda_pool_alloc(ggml_cuda_pool_alloc &&) = delete;
+    ggml_cuda_pool_alloc& operator=(const ggml_cuda_pool_alloc &) = delete;
+    ggml_cuda_pool_alloc& operator=(ggml_cuda_pool_alloc &&) = delete;
+};
+
+// backend interface
+
+struct ggml_tensor_extra_gpu {
+    void * data_device[GGML_CUDA_MAX_DEVICES]; // 1 pointer for each device for split tensors
+    cudaEvent_t events[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS]; // events for synchronizing multiple GPUs
+};
+
+// defined in graph.cuh
+struct ggml_cuda_graph;
+
+// defined in internal-ops.cuh
+struct ggml_cuda_internal_async;
+
+// [TAG_CONVERT_SCRATCH]
+// A producer node can also write its output converted to another type, for the matmuls that read it (now: q8_1 rows of a fused RMS_NORM -> MUL for MMVQ).
+// graph_optimize reserves the scratch with add_scratch. producer->extra points to the scratch, scratch->extra points back to the producer.
+// The producer sets the op_params of the scratch when it writes converted rows. They are cleared at the end of the graph_compute call that wrote them: graph_optimize only sees the producer's split, so the scratch is freed after the last reader in that split and must not be read from a later split or evaluation.
+enum ggml_cuda_convert_param {
+    GGML_CUDA_CONVERT_PARAM_NROWS = 0, // rows written in the current graph_compute call, 0: none
+    GGML_CUDA_CONVERT_PARAM_TYPE  = 1, // ggml_type of the rows
+};
+
+// the convert scratch of a producer, or nullptr; only the MUL of a fused RMS_NORM -> MUL has one
+static inline ggml_tensor * ggml_cuda_convert_scratch(const ggml_tensor * producer) {
+    if (producer->op != GGML_OP_MUL || producer->extra == nullptr) {
+        return nullptr;
+    }
+    ggml_tensor * scratch = (ggml_tensor *) producer->extra;
+    GGML_ASSERT(scratch->op == GGML_OP_NONE && scratch->type == GGML_TYPE_I8 && scratch->extra == producer && "extra of a MUL must be its convert scratch");
+    return scratch;
+}
+
+// byte range [lo, hi) of the tensor data, empty when there is no data
+static void ggml_cuda_tensor_span(const ggml_tensor * t, uintptr_t & lo, uintptr_t & hi) {
+    lo = t != nullptr ? (uintptr_t) t->data : 0;
+    hi = lo != 0 ? lo + std::max(ggml_nbytes(t), ggml_type_size(t->type)) : lo;
+}
+
+// a null tensor is disjoint from all tensors, a tensor without data from none
+static bool ggml_cuda_spans_disjoint(const ggml_tensor * a, const ggml_tensor * b) {
+    if (a == nullptr || b == nullptr) {
+        return true;
+    }
+    uintptr_t a_lo, a_hi, b_lo, b_hi;
+    ggml_cuda_tensor_span(a, a_lo, a_hi);
+    ggml_cuda_tensor_span(b, b_lo, b_hi);
+    return a_lo < a_hi && b_lo < b_hi && (a_hi <= b_lo || b_hi <= a_lo);
+}
+
+// an element-wise kernel can write dst over a src with the same layout
+static bool ggml_cuda_same_or_disjoint(const ggml_tensor * dst, const ggml_tensor * src) {
+    return (dst->data == src->data && ggml_are_same_layout(dst, src)) || ggml_cuda_spans_disjoint(dst, src);
+}
+
+// ops that write their dst and no other memory
+static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
+    switch (op) {
+        case GGML_OP_MUL_MAT:
+        case GGML_OP_MUL_MAT_ID:
+        case GGML_OP_ADD:
+        case GGML_OP_ADD_ID:
+        case GGML_OP_SUB:
+        case GGML_OP_MUL:
+        case GGML_OP_DIV:
+        case GGML_OP_SCALE:
+        case GGML_OP_SQRT:
+        case GGML_OP_CLAMP:
+        case GGML_OP_LOG:
+        case GGML_OP_UNARY:
+        case GGML_OP_GLU:
+        case GGML_OP_RMS_NORM:
+        case GGML_OP_ROPE:
+        case GGML_OP_SOFT_MAX:
+        case GGML_OP_GET_ROWS:
+        case GGML_OP_DUP:
+        case GGML_OP_CONT:
+        case GGML_OP_REPEAT:
+        case GGML_OP_CONCAT:
+        case GGML_OP_SUM:
+        case GGML_OP_SUM_ROWS:
+        case GGML_OP_CUMSUM:
+        case GGML_OP_ARGMAX:
+        case GGML_OP_ARGSORT:
+        case GGML_OP_TOP_K:
+        case GGML_OP_PAD:
+        case GGML_OP_ARANGE:
+        case GGML_OP_CONV_2D_DW:
+        case GGML_OP_LIGHTNING_INDEXER:
+        case GGML_OP_DSV4_HC_PRE:
+        case GGML_OP_DSV4_HC_POST:
+        case GGML_OP_TOP_K_MASK:
+        case GGML_OP_FILL:
+        case GGML_OP_SSM_CONV:
+        case GGML_OP_GATED_DELTA_NET:
+        case GGML_OP_FLASH_ATTN_EXT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Calls write(t) for each tensor that a non-view node writes; t can be null.
+// Returns false when the node can also write other memory.
+template <typename F>
+static bool ggml_cuda_for_each_written(const ggml_tensor * node, F && write) {
+    switch (node->op) {
+        case GGML_OP_CPY:
+            write(node);
+            write(node->src[1]);
+            if (node->src[1] != nullptr && node->src[1]->view_src != nullptr) {
+                write(node->src[1]->view_src);
+            }
+            return true;
+        case GGML_OP_SET_ROWS:
+            write(node);
+            if (node->view_src != nullptr) {
+                write(node->view_src);
+            }
+            return true;
+        case GGML_OP_CUSTOM: {
+            const char * id = ggml_internal_op_id(node);
+            if (id == nullptr) {
+                return false;
+            }
+            if (strcmp(id, "ggml_internal_saxpy") == 0 || strcmp(id, "ggml_internal_top_k_rows") == 0 ||
+                    strcmp(id, "ggml_internal_host_call") == 0 || strcmp(id, "ggml_internal_host_add") == 0 ||
+                    strcmp(id, "ggml_internal_ple_sync_copy") == 0) {
+                write(node);
+                return true;
+            }
+            if (strcmp(id, "ggml_internal_cache_assign") == 0) {
+                write(node);
+                for (int s = 1; s <= 5; ++s) {
+                    write(node->src[s]);
+                }
+                if (node->src[7] != nullptr) {
+                    write(node->src[7]);
+                }
+                return true;
+            }
+            if (strcmp(id, "ggml_internal_cache_fill") == 0) {
+                write(node);
+                write(node->src[1]);
+                return true;
+            }
+            if (strcmp(id, "ggml_internal_cache_book") == 0) {
+                write(node);
+                for (int s = 2; s <= 4; ++s) {
+                    write(node->src[s]);
+                }
+                return true;
+            }
+            return false;
+        }
+        default:
+            if (!ggml_cuda_op_writes_only_dst(node->op)) {
+                return false;
+            }
+            write(node);
+            return true;
+    }
+}
+
+// Q8_1 copies of activations, reused by the matmuls of one graph that read the same src1.
+// The slots are allocated outside of graph capture and live as long as the context, so graphs can keep their pointers.
+struct ggml_cuda_q8_1_cache {
+    enum slot_id : int {
+        SLOT_MMQ_D4,
+        SLOT_MMQ_DS4,
+        SLOT_MMQ_FEW_D4,
+        SLOT_MMQ_FEW_DS4,
+        SLOT_MMQ_GLU_OUT,
+        NUM_SLOTS,
+    };
+
+    static constexpr int    MMVQ_WAYS    = 4;
+    static constexpr size_t MMVQ_WAY_CAP = 1024 * 1024;
+
+    // key flags, the low bits hold a ds layout or a quantization order
+    static constexpr uint32_t KEY_IDS  = 0x10000000u; // rows gathered by ids
+    static constexpr uint32_t KEY_ROWS = 0x40000000u; // contiguous rows with padding
+    static constexpr uint32_t KEY_FLAT = 0x80000000u; // contiguous rows without padding
+
+    struct key_t {
+        const void * src_data    = nullptr;
+        const void * ids_data    = nullptr;
+        ggml_type    src_type    = GGML_TYPE_COUNT;
+        int64_t      ne10        = 0;
+        int64_t      ne11        = 0;
+        int64_t      ne12        = 0;
+        int64_t      ne13        = 0;
+        int64_t      s11         = 0;
+        int64_t      s12         = 0;
+        int64_t      s13         = 0;
+        int64_t      ne10_padded = 0;
+        uint32_t     flags       = 0;
+
+        bool operator==(const key_t & o) const {
+            return src_data    == o.src_data    &&
+                   ids_data    == o.ids_data    &&
+                   src_type    == o.src_type    &&
+                   ne10        == o.ne10        &&
+                   ne11        == o.ne11        &&
+                   ne12        == o.ne12        &&
+                   ne13        == o.ne13        &&
+                   s11         == o.s11         &&
+                   s12         == o.s12         &&
+                   s13         == o.s13         &&
+                   ne10_padded == o.ne10_padded &&
+                   flags       == o.flags;
+        }
+    };
+
+    struct slot_t {
+        void *    ptr           = nullptr;
+        bool      alloc_failed  = false;
+        bool      valid         = false;
+        bool      just_produced = false;
+        uintptr_t src_lo        = 0;
+        uintptr_t src_hi        = 0;
+        uintptr_t aux_lo        = 0;
+        uintptr_t aux_hi        = 0;
+        uint64_t  last_use      = 0;
+        key_t     key           = {};
+    };
+
+    slot_t   slots[NUM_SLOTS]     = {};
+    slot_t   mmvq_ways[MMVQ_WAYS] = {};
+    void *   mmvq_base            = nullptr;
+    bool     mmvq_alloc_failed    = false;
+    uint64_t lru_clock            = 0;
+    bool     graph_active         = false;
+    bool     capturing            = false;
+    bool     stream_safe          = false;
+
+    static size_t slot_cap(int slot_idx) {
+        return slot_idx == SLOT_MMQ_FEW_D4 || slot_idx == SLOT_MMQ_FEW_DS4 ? 2 * 1024 * 1024 : 20 * 1024 * 1024;
+    }
+
+    // key of the src1 rows as the quantizers read them: shape and strides in elements
+    static key_t make_key(const ggml_tensor * t, uint32_t flags = 0) {
+        key_t k = {};
+        k.src_data    = t->data;
+        k.src_type    = t->type;
+        k.ne10        = t->ne[0];
+        k.ne11        = t->ne[1];
+        k.ne12        = t->ne[2];
+        k.ne13        = t->ne[3];
+        k.s11         = t->nb[1] / t->nb[0];
+        k.s12         = t->nb[2] / t->nb[0];
+        k.s13         = t->nb[3] / t->nb[0];
+        k.ne10_padded = t->ne[0];
+        k.flags       = flags;
+        return k;
+    }
+
+    // key of the q8_1 output of a fused gate/up/GLU MMQ, ncols rows that ids can gather
+    static key_t make_glu_key(const ggml_tensor * t, const ggml_tensor * ids, int64_t ncols, int ds_layout) {
+        key_t k = make_key(t, (ids != nullptr ? KEY_IDS : 0u) | (uint32_t) ds_layout);
+        k.ne11 = ncols;
+        k.ne12 = 1;
+        k.ne13 = 1;
+        if (ids != nullptr) {
+            k.ids_data = ids->data;
+            k.s11      = 0;
+            k.s12      = 0;
+            k.s13      = 0;
+        }
+        return k;
+    }
+
+    // MMVQ key: contiguous rows without padding form one flat row, so all contiguous views of the same data share one entry
+    static key_t make_mmvq_key(const ggml_tensor * t, size_t & nbytes_out) {
+        const int64_t ne0        = t->ne[0];
+        const int64_t nrows      = ggml_nrows(t);
+        const int64_t ne0_padded = GGML_PAD(ne0, MATRIX_ROW_PADDING);
+        nbytes_out = (size_t) (nrows * ne0_padded) * sizeof(block_q8_1) / QK8_1;
+
+        key_t k = make_key(t);
+        k.ne10_padded = ne0_padded;
+        if (t->nb[0] == ggml_type_size(t->type) && ggml_is_contiguous(t)) {
+            const bool flat = ne0 % MATRIX_ROW_PADDING == 0;
+            k.ne10        = flat ? ne0 * nrows : ne0;
+            k.ne11        = flat ? 1 : nrows;
+            k.ne12        = 1;
+            k.ne13        = 1;
+            k.s11         = flat ? 0 : ne0;
+            k.s12         = 0;
+            k.s13         = 0;
+            k.ne10_padded = flat ? k.ne10 : ne0_padded;
+            k.flags       = flat ? KEY_FLAT : KEY_ROWS;
+        } else {
+            k.s11 = t->ne[1] > 1 ? k.s11 : 0;
+            k.s12 = t->ne[2] > 1 ? k.s12 : 0;
+            k.s13 = t->ne[3] > 1 ? k.s13 : 0;
+        }
+        return k;
+    }
+
+    bool usable(int device) const {
+        return graph_active && stream_safe && ggml_cuda_get_device() == device;
+    }
+
+    void invalidate_all() {
+        for (slot_t & s : slots) {
+            s.valid         = false;
+            s.just_produced = false;
+        }
+        for (slot_t & s : mmvq_ways) {
+            s.valid         = false;
+            s.just_produced = false;
+        }
+    }
+
+    void invalidate_range(uintptr_t lo, uintptr_t hi) {
+        for (slot_t & s : slots) {
+            if (s.valid && !s.just_produced &&
+                    ((lo < s.src_hi && s.src_lo < hi) || (s.aux_lo < s.aux_hi && lo < s.aux_hi && s.aux_lo < hi))) {
+                s.valid = false;
+            }
+        }
+        for (slot_t & s : mmvq_ways) {
+            if (s.valid && !s.just_produced && lo < s.src_hi && s.src_lo < hi) {
+                s.valid = false;
+            }
+        }
+    }
+
+    // null or empty tensors may alias anything
+    void invalidate_tensor(const ggml_tensor * t) {
+        uintptr_t lo, hi;
+        ggml_cuda_tensor_span(t, lo, hi);
+        if (lo < hi) {
+            invalidate_range(lo, hi);
+        } else {
+            invalidate_all();
+        }
+    }
+
+    void on_nodes_written(ggml_tensor * const * nodes, int count) {
+        for (int i = 0; i < count; ++i) {
+            if (!ggml_cuda_is_view_or_noop(nodes[i]) &&
+                    !ggml_cuda_for_each_written(nodes[i], [&](const ggml_tensor * t) { invalidate_tensor(t); })) {
+                invalidate_all();
+            }
+        }
+        for (slot_t & s : slots) {
+            s.just_produced = false;
+        }
+        for (slot_t & s : mmvq_ways) {
+            s.just_produced = false;
+        }
+    }
+
+    bool ensure_mmvq_alloc() {
+        if (mmvq_base != nullptr) {
+            return true;
+        }
+        if (mmvq_alloc_failed || capturing) {
+            return false;
+        }
+        if (cudaMalloc(&mmvq_base, MMVQ_WAYS * MMVQ_WAY_CAP) != cudaSuccess) {
+            (void) cudaGetLastError();
+            mmvq_base = nullptr;
+            mmvq_alloc_failed = true;
+            return false;
+        }
+        for (int w = 0; w < MMVQ_WAYS; ++w) {
+            mmvq_ways[w].ptr = (char *) mmvq_base + w * MMVQ_WAY_CAP;
+        }
+        return true;
+    }
+
+    bool ensure_slot(int slot_idx) {
+        slot_t & s = slots[slot_idx];
+        if (s.ptr != nullptr) {
+            return true;
+        }
+        if (s.alloc_failed || capturing) {
+            return false;
+        }
+        if (cudaMalloc(&s.ptr, slot_cap(slot_idx)) != cudaSuccess) {
+            (void) cudaGetLastError();
+            s.ptr = nullptr;
+            s.alloc_failed = true;
+            return false;
+        }
+        return true;
+    }
+
+    slot_t & mmvq_victim() {
+        slot_t * victim = &mmvq_ways[0];
+        for (slot_t & s : mmvq_ways) {
+            if (!s.valid) {
+                return s;
+            }
+            if (s.last_use < victim->last_use) {
+                victim = &s;
+            }
+        }
+        return *victim;
+    }
+
+    // src is the tensor whose writes make the entry stale, aux an optional second one
+    static void * publish(slot_t & s, const key_t & key, const ggml_tensor * src, const ggml_tensor * aux, bool just_produced) {
+        ggml_cuda_tensor_span(src, s.src_lo, s.src_hi);
+        ggml_cuda_tensor_span(aux, s.aux_lo, s.aux_hi);
+        s.valid         = true;
+        s.just_produced = just_produced;
+        s.key           = key;
+        return s.ptr;
+    }
+
+    // a producer writes the entry together with dst; older entries that alias dst become stale
+    void * acquire_mmvq_producer(int device, const ggml_tensor * dst, const key_t & key, size_t nbytes) {
+        uintptr_t lo, hi;
+        ggml_cuda_tensor_span(dst, lo, hi);
+        if (!usable(device) || nbytes == 0 || nbytes > MMVQ_WAY_CAP || lo >= hi || !ensure_mmvq_alloc()) {
+            return nullptr;
+        }
+        invalidate_range(lo, hi);
+        slot_t & s = mmvq_victim();
+        s.last_use = ++lru_clock;
+        return publish(s, key, dst, nullptr, true);
+    }
+
+    void * acquire_slot_producer(int slot_idx, int device, const ggml_tensor * dst, const key_t & key, size_t nbytes,
+            const ggml_tensor * aux = nullptr) {
+        uintptr_t lo, hi, aux_lo, aux_hi;
+        ggml_cuda_tensor_span(dst, lo, hi);
+        ggml_cuda_tensor_span(aux, aux_lo, aux_hi);
+        if (!usable(device) || nbytes == 0 || nbytes > slot_cap(slot_idx) || lo >= hi ||
+                (aux != nullptr && aux_lo >= aux_hi) || !ensure_slot(slot_idx)) {
+            return nullptr;
+        }
+        invalidate_range(lo, hi);
+        return publish(slots[slot_idx], key, dst, aux, true);
+    }
+
+    void * lookup_slot(int slot_idx, int device, const key_t & key, size_t nbytes) const {
+        const slot_t & s = slots[slot_idx];
+        return usable(device) && nbytes > 0 && nbytes <= slot_cap(slot_idx) && s.valid && s.key == key ? s.ptr : nullptr;
+    }
+
+    // a consumer reuses the entry for key, or gets a buffer to quantize src1 into
+    void * lookup_or_acquire_mmvq(int device, const ggml_tensor * src1, const key_t & key, size_t nbytes, bool & hit) {
+        hit = false;
+        if (!usable(device) || nbytes == 0 || nbytes > MMVQ_WAY_CAP) {
+            return nullptr;
+        }
+        for (slot_t & s : mmvq_ways) {
+            if (s.valid && s.key == key) {
+                s.last_use = ++lru_clock;
+                hit = true;
+                return s.ptr;
+            }
+        }
+        uintptr_t lo, hi;
+        ggml_cuda_tensor_span(src1, lo, hi);
+        if (lo >= hi || !ensure_mmvq_alloc()) {
+            return nullptr;
+        }
+        slot_t & s = mmvq_victim();
+        s.last_use = ++lru_clock;
+        return publish(s, key, src1, nullptr, false);
+    }
+
+    void * lookup_or_acquire(int slot_idx, int device, const ggml_tensor * src1, const key_t & key, size_t nbytes, bool & hit) {
+        hit = false;
+        if (!usable(device) || nbytes == 0 || nbytes > slot_cap(slot_idx)) {
+            return nullptr;
+        }
+        slot_t & s = slots[slot_idx];
+        if (s.valid && s.key == key) {
+            hit = true;
+            return s.ptr;
+        }
+        uintptr_t lo, hi;
+        ggml_cuda_tensor_span(src1, lo, hi);
+        if (lo >= hi || !ensure_slot(slot_idx)) {
+            return nullptr;
+        }
+        return publish(s, key, src1, nullptr, false);
+    }
+
+    void release(int device) {
+        ggml_cuda_set_device(device);
+        for (slot_t & s : slots) {
+            if (s.ptr != nullptr) {
+                CUDA_CHECK(cudaFree(s.ptr));
+            }
+        }
+        if (mmvq_base != nullptr) {
+            CUDA_CHECK(cudaFree(mmvq_base));
+        }
+    }
+};
+
+struct ggml_backend_cuda_context {
+    int device;
+    std::string name;
+    cudaEvent_t copy_event = nullptr;
+
+    cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
+    cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
+    void * cublas_workspaces[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
+    size_t cublas_workspace_sizes[GGML_CUDA_MAX_DEVICES] = {};
+    cublasLtHandle_t cublaslt_handles[GGML_CUDA_MAX_DEVICES] = {};
+
+    int curr_stream_no = 0;
+
+    // [TAG_CONVERT_SCRATCH] convert scratches written in the current graph_compute call
+    std::vector<ggml_tensor *> convert_written;
+
+    // at the producer: nrows rows of type were written to the scratch
+    void convert_scratch_set(ggml_tensor * scratch, const int64_t nrows, const ggml_type type) {
+        GGML_ASSERT(nrows > 0 && nrows <= INT32_MAX);
+        ggml_set_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_NROWS, (int32_t) nrows);
+        ggml_set_op_params_i32(scratch, GGML_CUDA_CONVERT_PARAM_TYPE,  (int32_t) type);
+        convert_written.push_back(scratch);
+    }
+
+    // at the end of graph_compute: the rows are not valid outside the call that wrote them
+    void convert_scratch_clear() {
+        for (ggml_tensor * scratch : convert_written) {
+            memset(scratch->op_params, 0, sizeof(scratch->op_params));
+        }
+        convert_written.clear();
+    }
+
+    // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
+    // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
+    std::unordered_map<const void *, std::unique_ptr<ggml_cuda_graph>> cuda_graphs;
+
+    int64_t next_graph_eviction_time = 0;
+    int64_t last_graph_use_time = 0;
+
+    // defined in ggml-cuda.cu, which includes graph.cuh
+    ggml_cuda_graph * cuda_graph(const void * first_node_ptr, int64_t time_now = ggml_time_us());
+
+    // Check if any CUDA graph is enabled for this context (used by kernels that need to know
+    // if graphs are in use without having access to the specific graph key)
+
+    // Check if any CUDA graph has an instance for this context
+
+    explicit ggml_backend_cuda_context(int device);
+
+    std::unique_ptr<ggml_cuda_internal_async> internal_async;
+    ggml_cuda_q8_1_cache q8_1_cache;
+    // the down projection that reads the q8_1 output of a fused gate/up/GLU MMQ in place of its unwritten F32 output
+    const ggml_tensor * mmq_glu_pending = nullptr;
+
+    ~ggml_backend_cuda_context();
+
+    cudaStream_t stream(int device, int stream) {
+        if (streams[device][stream] == nullptr) {
+            ggml_cuda_set_device(device);
+            CUDA_CHECK(cudaStreamCreateWithFlags(&streams[device][stream], cudaStreamNonBlocking));
+        }
+        return streams[device][stream];
+    }
+
+    cudaStream_t stream() { return stream(device, curr_stream_no); }
+
+    cublasHandle_t cublas_handle() {
+        if (cublas_handles[device][curr_stream_no] == nullptr) {
+            ggml_cuda_set_device(device);
+            CUBLAS_CHECK(cublasCreate(&cublas_handles[device][curr_stream_no]));
+            CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device][curr_stream_no], CUBLAS_TF32_TENSOR_OP_MATH));
+            CUBLAS_CHECK(cublasSetStream(cublas_handles[device][curr_stream_no], stream()));
+#if CUBLAS_VER_MAJOR > 11 || CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2
+            if (cublas_workspace_sizes[device] == 0) {
+                cublas_workspace_sizes[device] = 4 * 1024 * 1024;
+            }
+            CUDA_CHECK(cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
+            CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
+#endif
+        }
+        return cublas_handles[device][curr_stream_no];
+    }
+
+    cublasLtHandle_t cublaslt_handle() {
+        if (cublaslt_handles[device] == nullptr) {
+            ggml_cuda_set_device(device);
+            CUBLAS_CHECK(cublasLtCreate(&cublaslt_handles[device]));
+        }
+        return cublaslt_handles[device];
+    }
+
+    // pool
+    std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS];
+
+    static std::unique_ptr<ggml_cuda_pool> new_pool_for_device(ggml_backend_cuda_context & ctx, int device, int stream_no);
+
+    ggml_cuda_pool & pool(int device) {
+        if (pools[device][curr_stream_no] == nullptr) {
+            pools[device][curr_stream_no] = new_pool_for_device(*this, device, curr_stream_no);
+        }
+        return *pools[device][curr_stream_no];
+    }
+
+    ggml_cuda_pool & pool() {
+        return pool(device);
+    }
+};

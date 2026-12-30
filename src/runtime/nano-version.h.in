@@ -1,0 +1,4 @@
+#pragma once
+
+#define NANO_VERSION "@NANO_VERSION@"
+#define NANO_COMMIT  "@NANO_BUILD_COMMIT@"
