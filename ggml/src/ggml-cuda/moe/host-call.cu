@@ -35,6 +35,9 @@ struct host_call_args {
     const char * data[CUDA_HOST_CALL_MAX_ARGS];
     int64_t      size[CUDA_HOST_CALL_MAX_ARGS];
     int          n;
+    int32_t      skip_arg;
+    int32_t      skip_rows;
+    int32_t      skip_group;
 };
 
 /*
@@ -55,21 +58,21 @@ static __global__ void host_call_store_ptx(const host_call_args args, char * hos
     int32_t * __restrict__ dst  = dst_ptr;
 
     __shared__ int count;
+    __shared__ uint32_t wm_bits[2];
     const int32_t * cond = (const int32_t *) args.data[0];
     const int64_t n_cond = args.size[0] >> 2;
     if (n_cond <= 64) {
-        __shared__ uint32_t wm[2];
         const int wid = threadIdx.x >> 5;
         if (wid < 2) {
             const bool active = threadIdx.x < n_cond && cache_ptx_ld_nc_s32(cond + threadIdx.x) >= 0;
             const uint32_t mask = cache_ptx_ballot(active);
             if ((threadIdx.x & 31) == 0) {
-                wm[wid] = cache_ptx_popc(mask);
+                wm_bits[wid] = mask;
             }
         }
         __syncthreads();
         if (threadIdx.x == 0) {
-            count = (int) (wm[0] + wm[1]);
+            count = (int) (cache_ptx_popc(wm_bits[0]) + cache_ptx_popc(wm_bits[1]));
         }
         __syncthreads();
     } else {
@@ -108,7 +111,25 @@ static __global__ void host_call_store_ptx(const host_call_args args, char * hos
         }
         const char * s = args.data[a];
         char       * d = host + offset;
-        if ((((uintptr_t) s | (uintptr_t) d | (uintptr_t) args.size[a]) & 15) == 0) {
+        if (a == args.skip_arg && n_cond <= 64 &&
+                (((uintptr_t) s | (uintptr_t) d | (uintptr_t) (args.size[a] / args.skip_rows)) & 15) == 0) {
+            const uint64_t cond_bits = (uint64_t) wm_bits[0] | ((uint64_t) wm_bits[1] << 32);
+            const int64_t  row_bytes = args.size[a] / args.skip_rows;
+            const int64_t  row_n4    = row_bytes >> 4;
+            const uint64_t grp_mask  = (1ULL << args.skip_group) - 1ULL;
+            for (int tok = 0; tok < args.skip_rows; ++tok) {
+                if (((cond_bits >> (tok * args.skip_group)) & grp_mask) == 0ULL) {
+                    continue;
+                }
+                const int4 * sr = (const int4 *) (s + (int64_t) tok * row_bytes);
+                int4       * dr = (int4 *)       (d + (int64_t) tok * row_bytes);
+                for (int64_t i = threadIdx.x; i < row_n4; i += blockDim.x) {
+                    uint32_t x, y, z, w;
+                    asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "l"(sr + i));
+                    asm volatile("st.global.wt.v4.u32 [%0], {%1,%2,%3,%4};" :: "l"(dr + i), "r"(x), "r"(y), "r"(z), "r"(w));
+                }
+            }
+        } else if ((((uintptr_t) s | (uintptr_t) d | (uintptr_t) args.size[a]) & 15) == 0) {
             const int64_t n4 = args.size[a] >> 4;
             for (int64_t i = threadIdx.x; i < n4; i += blockDim.x) {
                 uint32_t x, y, z, w;
@@ -256,10 +277,23 @@ void ggml_cuda_internal_host_call(ggml_backend_cuda_context & ctx, ggml_tensor *
     ggml_cuda_internal_async & as = *ctx.internal_async;
 
     host_call_args args = {};
+    args.skip_arg   = -1;
+    args.skip_rows  = 0;
+    args.skip_group = 0;
     while (args.n < CUDA_HOST_CALL_MAX_ARGS && dst->src[args.n] != nullptr) {
         args.data[args.n] = (const char *) dst->src[args.n]->data;
         args.size[args.n] = ggml_nbytes(dst->src[args.n]);
         args.n++;
+    }
+    const int32_t n_tok = dst->op_params[GGML_INTERNAL_OP_PARAMS + 6];
+    const int32_t n_grp = dst->op_params[GGML_INTERNAL_OP_PARAMS + 7];
+    if (args.n >= 3 && n_tok > 1 && n_tok <= 8 && n_grp > 0 &&
+            n_tok * n_grp == (int32_t) (args.size[0] >> 2) && n_tok * n_grp <= 64 &&
+            (args.size[2] % n_tok) == 0 &&
+            (((uintptr_t) args.data[2] | (uintptr_t) (args.size[2] / n_tok)) & 15) == 0) {
+        args.skip_arg   = 2;
+        args.skip_rows  = n_tok;
+        args.skip_group = n_grp;
     }
     char * host = (char *) ggml_cuda_internal_address(dst, 0);
     GGML_ASSERT(host != nullptr);

@@ -23,11 +23,23 @@ ggml_tensor * nano_moe_cache::impl::build_assign(ggml_context * ctx, const group
 // the device copies the misses left to the host, the selected experts, the input (and optional router weights) to host memory, then calls serve() for p
 // the result is the number of experts of host_ids, a node that takes it follows the return of serve()
 ggml_tensor * nano_moe_cache::impl::build_host_call(ggml_context * ctx, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, ggml_tensor * weights, const host_part::part * p) const {
+    static_assert(GGML_INTERNAL_OP_PARAMS + 8 <= GGML_MAX_OP_PARAMS / sizeof(int32_t), "op_params too small");
     ggml_tensor * args[] = { host_ids, selected, input, weights };
     const int n_args = weights != nullptr ? 4 : 3;
     ggml_tensor * res = ggml_custom_4d(ctx, GGML_TYPE_I32, 1, 1, 1, 1, args, n_args, nullptr, 1, const_cast<char *>("ggml_internal_host_call"));
     const int64_t addr[3] = { (intptr_t) hp.base, hp.base != nullptr ? (intptr_t) &serve_fn : 0, (intptr_t) p };
     memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], addr, sizeof(addr));
+    if (p != nullptr && p->fast_w_down != nullptr && input != nullptr && host_ids != nullptr &&
+            p->fast_n_tokens > 1 && p->fast_n_tokens <= 8 && p->fast_n_used > 0 &&
+            p->fast_n_tokens * p->fast_n_used == (int32_t) ggml_nelements(host_ids) &&
+            p->fast_n_tokens * p->fast_n_used <= 64 &&
+            ggml_nbytes(input) % (size_t) p->fast_n_tokens == 0) {
+        res->op_params[GGML_INTERNAL_OP_PARAMS + 6] = p->fast_n_tokens;
+        res->op_params[GGML_INTERNAL_OP_PARAMS + 7] = p->fast_n_used;
+    } else {
+        res->op_params[GGML_INTERNAL_OP_PARAMS + 6] = 0;
+        res->op_params[GGML_INTERNAL_OP_PARAMS + 7] = 0;
+    }
     return res;
 }
 
