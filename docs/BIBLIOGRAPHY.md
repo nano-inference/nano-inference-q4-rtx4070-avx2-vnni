@@ -20,7 +20,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-008](bibliography/BIB-008.md) | IQ4_NL non-linear 4-bit lookup quantization for Per-Layer Embeddings | quant | ref, code, measured |
 | [BIB-009](bibliography/BIB-009.md) | Dynamic Q8_0/Q8_1 and Q8_K quantization, q8_1_cache, and fusion | cuda | ref, code, measured |
 | [BIB-010](bibliography/BIB-010.md) | INT8 DP4A and mma.sync GEMM (MMVQ, small-K PTX, MMQ-Few, MMQ) | cuda | ref, code, measured |
-| [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, code, measured, derived |
+| [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, web, code, measured, derived |
 | [BIB-012](bibliography/BIB-012.md) | Lossless DFlash2 block-diffusion speculative decoding | spec | ref, code, measured |
 | [BIB-013](bibliography/BIB-013.md) | Warp/PTX sm_89 primitives, AVX2/VNNI idioms, and fast division | cuda | ref, code, measured |
 | [BIB-014](bibliography/BIB-014.md) | Static CUDA graphs, launch ramp, and verification protocol | cuda | ref, web, code, measured |
