@@ -13,7 +13,7 @@ Where to look:
 
 Every factual claim in an entry carries one of these tags:
 - `STANDARD_REFERENCE`: a published paper, textbook, or vendor manual cited from standard literature. Unless noted otherwise, page, DOI, and equation numbers are omitted when the primary document is not stored in this workspace.
-- `VERIFIED_SOURCE_CODE`: a formula, block layout, kernel structure, dispatch threshold, or invariant read directly from current source files in `/projects/nano`, naming the exact file path.
+- `VERIFIED_SOURCE_CODE`: a formula, block layout, kernel structure, dispatch threshold, or invariant read directly from current source files in this repository, naming the exact file path.
 - `MEASURED_LOCAL`: a number measured on the target RTX 4070 / `i5-12600K` Linux system using the active `nano-server`, `nano-perplexity`, `ctest`, `test-tiled-mulmat`, or `test-backend-ops` binaries.
 - `DERIVED`: calculated from hardware specifications, source code, or measured values. A projected speed is `DERIVED`, never `MEASURED_LOCAL`.
 - `ASSUMED`: a modeling assumption scoped to `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` at `-c 204800`.
@@ -34,7 +34,7 @@ Wording rules:
    - KaTeX equations (`$...$` or `$$...$$`) with a symbol table (`| Symbol | Meaning | Unit |`)
    - `**Validity:**`
    - `**Adaptations:**`
-   - `**Implementation:**` (verified existing paths in `/projects/nano` only)
+   - `**Implementation:**` (verified existing paths in this repository only)
    - `**Checks:**`
    - `**Related:**` (existing `BIB-<NNN>` and `DEF-<NNN>` IDs only)
 4. Numeric `BIB` and `DEF` IDs are stable and never renumbered or reused when obsolete entries are deleted.
