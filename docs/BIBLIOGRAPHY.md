@@ -44,8 +44,8 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-037](bibliography/BIB-037.md) | Alder Lake AVX2/AVX-VNNI microarchitecture and low-bit CPU GEMM | cuda | ref, web, code, measured, derived, candidate |
 | [BIB-038](bibliography/BIB-038.md) | Block-diffusion parallel drafting and information-theoretic acceptance bounds | spec | ref, web, code, measured, derived |
 | [BIB-039](bibliography/BIB-039.md) | MoE expert-union scattering and cost-aware speculative verification | spec | web, code, measured, derived, candidate |
-| [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, measured, derived, candidate, rejected |
-| [BIB-041](bibliography/BIB-041.md) | Zero-VRAM auxiliary drafting via suffix structures and vocabulary shortlists | spec | web, code, measured, derived, applied, rejected |
+| [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, measured, derived, candidate |
+| [BIB-041](bibliography/BIB-041.md) | Zero-VRAM auxiliary drafting via suffix structures and vocabulary shortlists | spec | web, code, measured, derived |
 | [BIB-042](bibliography/BIB-042.md) | Persistent megakernels and SM-level task graphs without Hopper PDL | cuda | ref, web, code, derived, candidate |
 | [BIB-043](bibliography/BIB-043.md) | Mixed-precision GPU GEMM pipelining and fused Stream-K epilogues | cuda | web, code, measured, derived, candidate |
 | [BIB-044](bibliography/BIB-044.md) | Ada sm_89 FP8 Tensor Core accumulation precision and prefill attention | cuda | ref, web, code, derived, candidate |
@@ -55,11 +55,11 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-048](bibliography/BIB-048.md) | Hybrid prefix caching, Hadamard KV rotation, and long-context RoPE | kv | web, code, derived, candidate |
 | [BIB-049](bibliography/BIB-049.md) | Manifold-constrained hyper-connections and mixed-precision error bounds | method | ref, web, code, derived |
 | [BIB-050](bibliography/BIB-050.md) | Storage-backed weight streaming and lossless GPU entropy compression | cuda | web, code, measured, derived, candidate |
-| [BIB-051](bibliography/BIB-051.md) | Scan-resistant GPU KV window eviction and vectorized row copies | kv | web, code, measured, derived, applied, rejected |
-| [BIB-052](bibliography/BIB-052.md) | Exact Viterbi MAP lattice decoding for block-diffusion drafters | spec | ref, web, code, measured, derived, rejected |
+| [BIB-051](bibliography/BIB-051.md) | Scan-resistant GPU KV window eviction and vectorized row copies | kv | web, code, measured, derived |
+| [BIB-052](bibliography/BIB-052.md) | Exact Viterbi MAP lattice decoding for block-diffusion drafters | spec | ref, web, code, measured, derived |
 | [BIB-053](bibliography/BIB-053.md) | CUDA device-side graph conditional nodes and dynamic control flow | cuda | web, code, derived, candidate |
-| [BIB-054](bibliography/BIB-054.md) | Low-latency Linux io_uring setup and active-row PCIe handshake compaction | cuda | web, code, measured, derived, applied, candidate |
-| [BIB-055](bibliography/BIB-055.md) | Base-2 online softmax, lazy rescaling, and SFU-aware FlashAttention | cuda | web, code, measured, derived, candidate, rejected |
+| [BIB-054](bibliography/BIB-054.md) | Low-latency Linux io_uring setup and active-row PCIe handshake compaction | cuda | web, code, measured, derived, candidate |
+| [BIB-055](bibliography/BIB-055.md) | Base-2 online softmax, lazy rescaling, and SFU-aware FlashAttention | cuda | web, code, measured, derived, candidate |
 | [BIB-056](bibliography/BIB-056.md) | Small-K quantized GEMM scheduling, block alignment, and inline Q8_1 fusion | cuda | web, code, derived, candidate |
 | [BIB-057](bibliography/BIB-057.md) | MoE routing skewness, auxiliary-loss-free balancing, and memory-constrained pipelining | model | web, code, derived, candidate |
 | [BIB-058](bibliography/BIB-058.md) | Asynchronous decode scheduling, inter-graph host overlap, and chunked prefill | method | web, code, derived, candidate |
