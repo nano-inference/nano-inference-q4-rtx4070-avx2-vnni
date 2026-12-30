@@ -42,6 +42,7 @@ When `-md` points to a DFlash2 GGUF, `--spec-type draft-dflash2`, `--spec-draft-
 | `--spec-draft-n-ubatch N` | `NANO_ARG_SPEC_DRAFT_N_UBATCH` | Draft physical batch size (`0` = same as target `--ubatch-size`). |
 | `--spec-draft-p-min, --draft-p-min P` | `NANO_ARG_SPEC_DRAFT_P_MIN` | Stop draft at first step with selector probability below `P` (greedy; default: `0.00`). |
 | `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Stop draft where cumulative product of token probabilities falls below `P` (default: `0.40`; `0` = off). |
+| `--spec-draft-vocab-limit N` | `NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT` | `FR-Spec` drafter LM-head vocabulary prefix limit keeping trailing special tokens `[248044..248319]` (default: `131072`; `0` = off, full `248,320` vocab). |
 | `--spec-draft-sampling MODE` | `NANO_ARG_SPEC_DRAFT_SAMPLING` | `greedy` (default) or `probabilistic` (samples draft and verifies by rejection sampling). |
 | `--spec-draft-backend-sampling` / `--no-spec-draft-backend-sampling` | `NANO_ARG_SPEC_DRAFT_BACKEND_SAMPLING` | Offload draft sampling to backend (default: enabled). |
 | `--spec-draft-type-k, -ctkd TYPE` | `NANO_ARG_SPEC_DRAFT_CACHE_TYPE_K` | Draft K cache type. |
@@ -60,6 +61,7 @@ When `-md` points to a DFlash2 GGUF, `--spec-type draft-dflash2`, `--spec-draft-
 | Variable | Effect |
 |---|---|
 | `NANO_DFLASH_DEV` | Overrides device-feature transfer behavior in `common/speculative/speculative.cpp`. |
+| `NANO_DFLASH_VOCAB_LIMIT` | Env override for `--spec-draft-vocab-limit` (`0` = full vocab; `src/models/dflash2.cpp`). |
 | `NANO_SPEC_TAPE` | Path to record/replay fixed speculative draft tapes in `tools/server/server-spec.h` for deterministic A/B benchmarking. |
 | `NANO_SPEC_TAPE_TEXT` | When set, replays text-mode fixed speculative draft tape (`tools/server/server-spec.h`). |
 
@@ -96,6 +98,27 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
 - Enabling `--spec-draft-p-path 0.4` adds `+15.3%` on `v9 Q4_K` and `+16.6%` on base `Q4_K_M`.
 
 *Note on metrics:* with `--spec-draft-p-path 0.4`, low-confidence steps emit `0` draft tokens (1-token fallback, `~9.5 ms`), so `meanL` measures verified draft rounds only while `tok/step` and `ms/step` divide by total target forward steps (`graphs_reused`). On 12 GiB VRAM, **`DFlash v9 Q4_K`** is preferred over `v9 Q8_0` because `v9 Q8_0` adds only `+2.5%` throughput at the cost of `+116 MiB` peak VRAM (`11,763` vs `11,647 MiB`, shrinking usable headroom from `~277 MiB` to `~161 MiB`).
+
+### Accepted Optimizations
+
+#### `FR-Spec` — Drafter LM-Head Vocabulary Shortlist (`BIB-041`) — **APPLIED & DEFAULT (`--spec-draft-vocab-limit 131072`)**
+
+- **Motivation (`nsys` finding):** Although `DFlash v9 Q4_K` uses a host-mapped rank-256 selector lattice for pairwise transition scoring, it **still** runs a dense `248,320 x 2,048` `Q6_K` target-shared LM head (`output.weight`, `~417.2 MiB`) once per speculative round (`mul_mat_q_few`, `gridX = 15,520`, `921.14 us/call`). Slicing the drafter's `build_logits` (`src/models/dflash2.cpp`) into the frequency-ordered prefix `[0..prefix)` plus the `276` trailing special tokens `[248044..248319]` (`<|endoftext|>`, `<|im_start|>`, `<|im_end|>`, `<think>`, `<tool_call>`) and remapping IDs inside `dflash2_selector_kernel_ptx` (`ggml/src/ggml-cuda/speculative/dflash2-ops.cu`) preserves **exact target verification** (`0.0` KLD, lossless).
+- **Correctness fix:** Added `t_logits->ne[0] == (int64_t) n_vocab` guard in `src/runtime/nano-context.cpp` so `common_context_can_seq_rm` does not copy past the shortened draft logits tensor.
+- **Phase 1 sweep (`vocab_limit` in `{0, 65536, 98304, 131072}`, `NANO_SPEC_TAPE_TEXT=1`, `0` reallocs, `0` warnings):**
+  - `65536` drops acceptance (`Suite B`: `81.03% -> 78.19%`, `-2.11%` `tok/s`; `Suite C pt-BR`: `61.71% -> 60.36%`).
+  - `98304` preserves `Suite B` (`240.41 tok/s`, `+3.44%`, `acc 81.03%`) and `Suite C` (`184.56 tok/s`, `+2.23%`), while `131072` ties `Suite B` (`239.12 tok/s`, `+2.89%`, `acc 81.03%`) and beats `98304` on both `Suite A` (`190.60` vs `188.24 tok/s`) and `Suite C pt-BR` (`186.76` vs `184.56 tok/s`, `+3.45%`). Selected default: **`131072`**.
+- **Phase 2 A-B-B-A (`0` vs `131072`, clean `swap = 0` runs, 2 rounds/pass, exact SHA-256 parity `20/20`, `0` reallocs, `0` warnings):**
+
+| Suite | `vocab_limit = 0` (`tok/s`) | `vocab_limit = 131072` (`tok/s`) | Delta (`CI95`) | `ms/step` | `acc%` | SHA Parity | Peak VRAM (`MiB`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Suite A (`prose`, `code`, `math`, `tool_call`) | `178.39` | **`183.73`** | **`+2.99%`** (`[+2.10%, +3.62%]`) | `14.681 -> 14.227` | `61.94 -> 61.85` | `8/8` | `11,647 -> 11,651` |
+| Suite B (`refactor`, `bugfix`, `json`, `log`) | `231.43` | **`238.64`** | **`+3.12%`** (`[+2.27%, +4.07%]`) | `22.346 -> 21.671` | `82.48 -> 82.48` | `8/8` | `11,821 -> 11,823` |
+| Suite C (`pt_prose`, `pt_code`) | `176.85` | **`181.94`** | **`+2.88%`** (`[+0.65%, +5.00%]`) | `15.544 -> 14.968` | `62.30 -> 61.37` | `4/4` | `11,645 -> 11,647` |
+
+- **Per-workload deltas (all `10/10` positive):** `prose +3.02%`, `code +3.72%`, `math +1.30%`, `tool_call +3.46%`, `code_refactor +3.66%`, `code_bugfix +2.26%`, `json_inventory +1.90%`, `log_triage +4.53%`, `pt_prose +2.30%`, `pt_code +3.53%`.
+- **Kernel proof (`nsys --cuda-graph-trace=node`, `131072`):** `mul_mat_q_few` `gridX` shrunk from `15,520` (`57x`, `921.14 us/call`, target) to `8,192` (`160x`, **`494.10 us/call`**, drafter — **`1.86x` faster, `-427.04 us/call`**). Persistent weight VRAM delta is `0 MiB` (peak compute/alignment delta `+2..4 MiB`).
+- **Host contention note:** On the second benchmark pass, transient external host memory/CPU spikes hit `P1_A_0/65536` (`swap 1.2-1.8 GiB`), `P2_B_A2` (`swap 1.6 GiB`, `189.29 tok/s` while `B1/B2 = 239.05/238.97` vs clean `A1 = 232.39`), and `P2_C_B1` (`112.3 W`, `121.24 tok/s`); clean `swap = 0` runs across both passes match within `0.2%`.
 
 ### Evaluated and Rejected Experiments
 

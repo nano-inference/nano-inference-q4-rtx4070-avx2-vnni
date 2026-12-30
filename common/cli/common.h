@@ -271,6 +271,8 @@ struct common_params_speculative_draft {
     float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
     float p_path  = 0.4f; // minimum probability of the whole draft (DFlash-2), 0 = off. see docs/defects/DEF-031.md
 
+    int32_t vocab_limit = 131072; // FR-Spec draft LM-head vocabulary prefix size (DFlash-2), 0 = off (full vocab)
+
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 
     bool probabilistic = false; // sample the draft and verify by rejection, instead of argmax and match

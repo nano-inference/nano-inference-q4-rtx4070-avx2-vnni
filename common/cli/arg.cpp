@@ -2381,6 +2381,17 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_P_PATH"));
 
     add_opt(common_arg(
+        {"--spec-draft-vocab-limit"}, "N",
+        string_format("draft-dflash2: FR-Spec LM-head vocabulary prefix limit keeping trailing special tokens, 0 = off (default: %d)", params.speculative.draft.vocab_limit),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("--spec-draft-vocab-limit must be >= 0");
+            }
+            params.speculative.draft.vocab_limit = value;
+        }
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT"));
+
+    add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},
         string_format("offload draft sampling to the backend (default: %s)",

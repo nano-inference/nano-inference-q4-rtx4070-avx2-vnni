@@ -152,6 +152,15 @@ struct common_speculative_impl_dflash2 {
         }
 
         {
+            const char * env_vl = getenv("NANO_DFLASH_VOCAB_LIMIT");
+            int32_t eff_vocab_limit = this->params.vocab_limit;
+            if (env_vl != nullptr && env_vl[0] != '\0') {
+                eff_vocab_limit = std::atoi(env_vl);
+            } else {
+                const std::string vl_str = std::to_string(std::max<int32_t>(0, eff_vocab_limit));
+                setenv("NANO_DFLASH_VOCAB_LIMIT", vl_str.c_str(), 0);
+            }
+
             const char * env = getenv("NANO_DFLASH_DEV");
             const bool ascending = std::adjacent_find(target_layer_ids, target_layer_ids + target_layer_ids_n,
                     [](int32_t a, int32_t b) { return a >= b; }) == target_layer_ids + target_layer_ids_n;
@@ -164,8 +173,8 @@ struct common_speculative_impl_dflash2 {
                     nano_set_embeddings_layer_inp_dev(ctx_tgt, false);
                 }
             }
-            LOG_INF("%s: DFlash2 n_max=%d, p_path=%.2f, block=%d, features=%s\n",
-                    __func__, this->params.n_max, this->params.p_path, block_size,
+            LOG_INF("%s: DFlash2 n_max=%d, p_path=%.2f, vocab_limit=%d, block=%d, features=%s\n",
+                    __func__, this->params.n_max, this->params.p_path, eff_vocab_limit, block_size,
                     use_dev_features ? "device" : "host");
         }
 

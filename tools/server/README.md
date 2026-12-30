@@ -76,6 +76,7 @@ See [docs/speculative.md](../../docs/speculative.md) for full details.
 | `--spec-draft-n-min N` | `NANO_ARG_SPEC_DRAFT_N_MIN` | Minimum draft tokens (default: `0`). |
 | `--spec-draft-n-ubatch N` | `NANO_ARG_SPEC_DRAFT_N_UBATCH` | Draft physical batch size (`0` = same as `--ubatch-size`). |
 | `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Truncate draft when cumulative path probability falls below `P` (default: `0.40`; `0` = off). |
+| `--spec-draft-vocab-limit N` | `NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT` | `FR-Spec` drafter LM-head vocabulary prefix limit keeping trailing special tokens (default: `131072`; `0` = off). |
 | `--spec-draft-p-min P` | `NANO_ARG_SPEC_DRAFT_P_MIN` | Per-step minimum selector probability (default: `0.00`). |
 | `--spec-draft-sampling MODE` | `NANO_ARG_SPEC_DRAFT_SAMPLING` | `greedy` (default) or `probabilistic`. |
 

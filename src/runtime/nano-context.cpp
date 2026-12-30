@@ -2562,7 +2562,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
         auto * t_embd_span = cparams.embeddings && ubatch.span ? res->get_embd_span() : nullptr;
 
         // extract logits
-        if (logits.data && t_logits && n_outputs > 0 && res->raw_logits) {
+        if (logits.data && t_logits && n_outputs > 0 && res->raw_logits && t_logits->ne[0] == (int64_t) n_vocab) {
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_logits);
             GGML_ASSERT(backend_res != nullptr);
             GGML_ASSERT(logits.data != nullptr);

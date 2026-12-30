@@ -118,7 +118,7 @@ cmake --build build --target nano-server nano-perplexity -j
 ```
 
 Operational notes:
-- Passing `-md` with a DFlash2 GGUF (official: `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) auto-selects `--spec-type draft-dflash2`, `--spec-draft-n-max 7`, and `--spec-draft-p-path 0.4` by default.
+- Passing `-md` with a DFlash2 GGUF (official: `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) auto-selects `--spec-type draft-dflash2`, `--spec-draft-n-max 7`, `--spec-draft-p-path 0.4`, and `--spec-draft-vocab-limit 131072` (`FR-Spec` LM-head shortlist, `0` = full vocab) by default.
 - `-lm dio -lzm off` loads shard 1 (dense weights + `~20.4 GiB` pinned `CUDA_Host` MoE experts) via `O_DIRECT` while keeping the `10.73 GiB` `IQ4_NL` PLE shard `MAP_SHARED` file-backed for async `io_uring` fetches behind Layer 0.
 - `--moe-cache-mib 7530 --moe-cache-cpu-share 0.7` pairs `7,530 MiB` of dedicated VRAM cache with `~553 MiB` of borrowed prefill compute buffer during decode (`~8,083 MiB` total) and keeps CPU miss execution on 6 P-cores (`-t 6`).
 - Default listen address is `http://127.0.0.1:9931`; pass `--host` / `--port` / `--api-key` to configure exposure.

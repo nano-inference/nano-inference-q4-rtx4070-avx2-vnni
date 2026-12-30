@@ -338,6 +338,11 @@ static __device__ __forceinline__ float dflash2_sel_dot_smem_v4_ptx(
     return acc0 + acc1;
 }
 
+static __device__ __forceinline__ int dflash2_remap_id(
+        const int id, const int vocab_prefix, const int vocab_tail_delta) {
+    return (vocab_prefix > 0 && id >= vocab_prefix) ? (id + vocab_tail_delta) : id;
+}
+
 template <ggml_type table_type>
 static __global__ void dflash2_selector_kernel_ptx(
         const int32_t * __restrict__ tokens,
@@ -353,7 +358,9 @@ static __global__ void dflash2_selector_kernel_ptx(
         const int     n_positions,
         const int     top_k,
         const int     rank,
-        const int     n_embd) {
+        const int     n_embd,
+        const int     vocab_prefix,
+        const int     vocab_tail_delta) {
     const int ir       = (int) blockIdx.x;
     const int tid      = (int) threadIdx.x;
     const int first    = (ir / n_positions) * tokens_per_block;
@@ -395,12 +402,12 @@ static __global__ void dflash2_selector_kernel_ptx(
         // Division-free fast path: 1 thread per rank coordinate tid in [0..255].
         const float g_val = of_token[tid];
         for (int i = 0; i < top_k; ++i) {
-            const int id = ids[i];
+            const int id = dflash2_remap_id(ids[i], vocab_prefix, vocab_tail_delta);
             s_next[(size_t) i * rank_stride + tid] =
                 dflash2_sel_load_elem<table_type>(e_next + (size_t) id * next_nb1, tid);
         }
         for (int j = 0; j < n_prev; ++j) {
-            const int id = position > 1 ? ids_prev[j] : tokens[first];
+            const int id = position > 1 ? dflash2_remap_id(ids_prev[j], vocab_prefix, vocab_tail_delta) : tokens[first];
             s_prev[(size_t) j * rank_stride + tid] =
                 dflash2_sel_load_elem<table_type>(e_previous + (size_t) id * prev_nb1, tid) * g_val;
         }
@@ -409,7 +416,7 @@ static __global__ void dflash2_selector_kernel_ptx(
         for (int idx = tid; idx < total_next; idx += (int) blockDim.x) {
             const int i  = idx / rank;
             const int r  = idx - i * rank;
-            const int id = ids[i];
+            const int id = dflash2_remap_id(ids[i], vocab_prefix, vocab_tail_delta);
             s_next[(size_t) i * rank_stride + r] =
                 dflash2_sel_load_elem<table_type>(e_next + (size_t) id * next_nb1, r);
         }
@@ -417,14 +424,14 @@ static __global__ void dflash2_selector_kernel_ptx(
         for (int idx = tid; idx < total_prev; idx += (int) blockDim.x) {
             const int j  = idx / rank;
             const int r  = idx - j * rank;
-            const int id = position > 1 ? ids_prev[j] : tokens[first];
+            const int id = position > 1 ? dflash2_remap_id(ids_prev[j], vocab_prefix, vocab_tail_delta) : tokens[first];
             s_prev[(size_t) j * rank_stride + r] =
                 dflash2_sel_load_elem<table_type>(e_previous + (size_t) id * prev_nb1, r) * of_token[r];
         }
     }
 
     if (tid < top_k) {
-        out[tid] = (float) ids[tid];
+        out[tid] = (float) dflash2_remap_id(ids[tid], vocab_prefix, vocab_tail_delta);
     }
     const int row_used = top_k * (top_k + 1);
     for (int c = row_used + tid; c < n_embd; c += (int) blockDim.x) {
@@ -531,7 +538,9 @@ void ggml_cuda_internal_dflash2_selector(ggml_backend_cuda_context & ctx, ggml_t
     const ggml_tensor * e_previous = dst->src[4];
     const ggml_tensor * e_next     = dst->src[5];
 
-    const int tokens_per_block = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS);
+    const int tokens_per_block = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 0);
+    const int vocab_prefix     = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 1);
+    const int vocab_tail_delta = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 2);
     const int n_blocks         = (int) (ggml_nelements(tokens) / tokens_per_block);
     const int n_positions      = (int) (dst->ne[1] / n_blocks);
     const int top_k            = (int) candidates->ne[0];
@@ -553,7 +562,8 @@ void ggml_cuda_internal_dflash2_selector(ggml_backend_cuda_context & ctx, ggml_t
             (float *)         dst->data,
             e_previous->nb[1],
             e_next->nb[1],
-            tokens_per_block, n_positions, top_k, rank, n_embd);
+            tokens_per_block, n_positions, top_k, rank, n_embd,
+            vocab_prefix, vocab_tail_delta);
     };
 
     switch (e_previous->type) {

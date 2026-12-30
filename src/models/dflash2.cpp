@@ -249,6 +249,34 @@ ggml_tensor * nano_model_dflash::build_dflash2_conv(
     return result;
 }
 
+struct dflash2_shortlist_cfg {
+    int64_t prefix = 0;     // 0 = disabled (full vocab)
+    int64_t tail_start = 0; // first special-token id preserved from end of vocab
+    int64_t tail_count = 0; // number of trailing special tokens preserved
+};
+
+static dflash2_shortlist_cfg get_dflash2_shortlist_cfg(const llm_graph_context & g, const nano_model & model) {
+    dflash2_shortlist_cfg cfg;
+    const bool has_softcap = g.hparams.dflash_softcap_post && g.hparams.f_final_logit_softcapping > 0.0f;
+    if (!g.cparams.fused_dflash2_selector || has_softcap) {
+        return cfg;
+    }
+    const char * env = std::getenv("NANO_DFLASH_VOCAB_LIMIT");
+    if (!env || env[0] == '\0') {
+        return cfg;
+    }
+    const int64_t req = std::strtoll(env, nullptr, 10);
+    const int64_t n_vocab = (int64_t) model.vocab.n_tokens();
+    constexpr int64_t k_tail_count = 276; // preserves [248044..248319] (eos, im_start/end, think, tool_call)
+    if (req <= 0 || req + k_tail_count >= n_vocab) {
+        return cfg;
+    }
+    cfg.prefix     = req;
+    cfg.tail_count = k_tail_count;
+    cfg.tail_start = n_vocab - k_tail_count;
+    return cfg;
+}
+
 static void build_dflash2_selector(llm_graph_context & g, const nano_model & model, ggml_tensor * tokens) {
     ggml_context * ctx0 = g.ctx0;
     auto         & res  = g.res;
@@ -279,10 +307,13 @@ static void build_dflash2_selector(llm_graph_context & g, const nano_model & mod
 
     const bool has_softcap = hparams.dflash_softcap_post && hparams.f_final_logit_softcapping > 0.0f;
     if (g.cparams.fused_dflash2_selector && !has_softcap) {
+        const auto sl = get_dflash2_shortlist_cfg(g, model);
         ggml_tensor * args[] = { tokens, candidates, unary, gate, model.dflash_selector_prev, model.dflash_selector_next };
         ggml_tensor * packed = ggml_custom_4d(ctx0, GGML_TYPE_F32, n_embd, block_size * n_blocks, 1, 1, args, 6,
                 nullptr, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_dflash2_selector"));
-        packed->op_params[GGML_INTERNAL_OP_PARAMS] = (int32_t) tokens_per_block;
+        packed->op_params[GGML_INTERNAL_OP_PARAMS + 0] = (int32_t) tokens_per_block;
+        packed->op_params[GGML_INTERNAL_OP_PARAMS + 1] = (int32_t) sl.prefix;
+        packed->op_params[GGML_INTERNAL_OP_PARAMS + 2] = (int32_t) (sl.prefix > 0 ? (sl.tail_start - sl.prefix) : 0);
         res->add_fused_node({LLM_FUSED_OP_DFLASH2_SELECTOR, packed, (int) g.n_layer - 1});
         g.cb(packed, "dflash2_lattice", -1);
         res->t_h_nextn = packed;
@@ -546,7 +577,17 @@ ggml_tensor * nano_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) {
 
 ggml_tensor * nano_model_dflash::graph::build_logits(ggml_tensor * cur) {
     auto * output = get_lm_head(*this, model);
-    cur = build_mm(output, cur);
+    const auto sl = get_dflash2_shortlist_cfg(*this, model);
+    if (sl.prefix > 0) {
+        ggml_tensor * out_head = ggml_view_2d(ctx0, output, output->ne[0], sl.prefix, output->nb[1], 0);
+        ggml_tensor * out_tail = ggml_view_2d(ctx0, output, output->ne[0], sl.tail_count, output->nb[1],
+                (size_t) sl.tail_start * output->nb[1]);
+        ggml_tensor * l_head = build_mm(out_head, cur);
+        ggml_tensor * l_tail = build_mm(out_tail, cur);
+        cur = ggml_concat(ctx0, l_head, l_tail, 0);
+    } else {
+        cur = build_mm(output, cur);
+    }
 
     if (cur->ne[0] > (int64_t) model.vocab.n_tokens()) {
         cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, model.vocab.n_tokens(), cur->ne[1], cur->nb[1], 0));
