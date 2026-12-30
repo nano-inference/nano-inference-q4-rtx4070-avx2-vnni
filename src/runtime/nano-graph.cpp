@@ -402,7 +402,7 @@ void llm_graph_input_attn_kv::set_input(const nano_ubatch * ubatch) {
     if (self_k_idxs && self_k_idxs->buffer) {
         mctx->set_input_k_idxs(self_k_idxs, ubatch);
     }
-    if (self_v_idxs && self_v_idxs->buffer) {
+    if (self_v_idxs && self_v_idxs != self_k_idxs && self_v_idxs->buffer) {
         mctx->set_input_v_idxs(self_v_idxs, ubatch);
     }
 
@@ -432,7 +432,7 @@ void llm_graph_input_attn_kv_iswa::set_input(const nano_ubatch * ubatch) {
     // base tensors may not be allocated if there are no non-SWA attention layers
     if (self_k_idxs && self_k_idxs->buffer) {
         mctx->get_base()->set_input_k_idxs(self_k_idxs, ubatch);
-        if (self_v_idxs) {
+        if (self_v_idxs && self_v_idxs != self_k_idxs) {
             mctx->get_base()->set_input_v_idxs(self_v_idxs, ubatch);
         }
     }
@@ -443,7 +443,7 @@ void llm_graph_input_attn_kv_iswa::set_input(const nano_ubatch * ubatch) {
     // swa tensors may not be allocated if there are no SWA attention layers
     if (self_k_idxs_swa && self_k_idxs_swa->buffer) {
         mctx->get_swa()->set_input_k_idxs(self_k_idxs_swa, ubatch);
-        if (self_v_idxs_swa) {
+        if (self_v_idxs_swa && self_v_idxs_swa != self_k_idxs_swa) {
             mctx->get_swa()->set_input_v_idxs(self_v_idxs_swa, ubatch);
         }
     }
@@ -483,7 +483,9 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
 
 void llm_graph_input_mem_hybrid::set_input(const nano_ubatch * ubatch) {
     mctx->get_attn()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
-    mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
+    if (inp_attn->self_v_idxs && inp_attn->self_v_idxs != inp_attn->self_k_idxs) {
+        mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
+    }
 
     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
     mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
@@ -2049,7 +2051,7 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
         GGML_ASSERT(hparams.swa_type == NANO_SWA_TYPE_NONE && "Use nano_kv_cache_iswa for SWA");
 
         inp->self_k_idxs = mctx_cur->build_input_k_idxs(ctx0, ubatch);
-        inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
+        inp->self_v_idxs = mctx_cur->is_v_trans() ? mctx_cur->build_input_v_idxs(ctx0, ubatch) : inp->self_k_idxs;
 
         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
     }
@@ -2367,7 +2369,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
 
     {
         inp->self_k_idxs = mctx_cur->get_base()->build_input_k_idxs(ctx0, ubatch);
-        inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
+        inp->self_v_idxs = mctx_cur->get_base()->is_v_trans() ? mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch) : inp->self_k_idxs;
 
         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
     }
@@ -2376,7 +2378,7 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
         GGML_ASSERT(hparams.swa_type != NANO_SWA_TYPE_NONE && "Use nano_kv_cache for non-SWA");
 
         inp->self_k_idxs_swa = mctx_cur->get_swa()->build_input_k_idxs(ctx0, ubatch);
-        inp->self_v_idxs_swa = mctx_cur->get_swa()->build_input_v_idxs(ctx0, ubatch);
+        inp->self_v_idxs_swa = mctx_cur->get_swa()->is_v_trans() ? mctx_cur->get_swa()->build_input_v_idxs(ctx0, ubatch) : inp->self_k_idxs_swa;
 
         inp->self_attn_mask_swa = build_attn_inp_attn_mask(ctx0, mctx_cur->get_swa(), ubatch, cparams);
     }

@@ -666,6 +666,8 @@ struct ggml_backend_cuda_context {
     ggml_cuda_q8_1_cache q8_1_cache;
     // the down projection that reads the q8_1 output of a fused gate/up/GLU MMQ in place of its unwritten F32 output
     const ggml_tensor * mmq_glu_pending = nullptr;
+    // monotonic counter per graph evaluation/capture for exact kv_window_drop deduplication
+    uint64_t kv_drop_eval_id = 0;
 
     ~ggml_backend_cuda_context();
 

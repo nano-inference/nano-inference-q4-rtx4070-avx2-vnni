@@ -1416,6 +1416,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         // Only perform the graph execution if CUDA graphs are not enabled, or we are capturing the graph.
         // With the use of CUDA graphs, the execution will be performed by the graph launch.
         if (!use_cuda_graph || cuda_graph_update_required) {
+            ++cuda_ctx->kv_drop_eval_id;
             // the q8_1 copies are valid inside one evaluation only
             struct q8_1_cache_scope {
                 ggml_backend_cuda_context * ctx;

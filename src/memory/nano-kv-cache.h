@@ -176,6 +176,8 @@ public:
 
     bool get_has_shift() const;
 
+    bool is_v_trans() const { return v_trans; }
+
     ggml_type type_k() const;
     ggml_type type_v() const;
 
@@ -495,6 +497,8 @@ public:
     void set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
             const nano_ubatch * ubatch, uint32_t kpool) const;
     void get_prev_tokens(const nano_ubatch & ubatch, uint32_t n, std::vector<nano_token> & res) const;
+
+    bool is_v_trans() const { return kv->is_v_trans(); }
 
 private:
     nano_memory_status status;

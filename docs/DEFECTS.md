@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (45 active entries: 31 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (46 active entries: 32 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -66,3 +66,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-059](defects/DEF-059.md) | 2026-12-30 | sparse `Q8_0` KV bitset row deduplication in FlashAttention prefill (`15.5x` faster dequant `7.67 s -> 0.49 s`, `-11.33%` 22.9k TTFT, `0` extra VRAM, `4/4` + `8/8` exact SHA parity) | FIXED |
 | [DEF-060](defects/DEF-060.md) | 2026-12-30 | ggml-cpu, eliminate `ggml_cpu_moe_fast::resize()` thread-pool thrash on `6 <-> 10` transitions + single-load `is_new` (`Layer-0 host_call_wait_ptx 97.58 -> 39.49 us`, `6.5x-9.2x` less wait under load, `+1.51%` idle Suite A, `+1.03%` Suite B, `8/8` parity) | FIXED |
 | [DEF-061](defects/DEF-061.md) | 2026-12-30 | ggml-cuda / moe-cache-host, skip inactive token rows in `host_call_store_ptx` PCIe activation copy (`p50 7.07 -> 5.22 us` `-26.2%`, `avg 9.817 -> 8.662 us` `-11.77%`, Suite B `+0.639%` `CI95 [+0.21%, +1.17%]`, clean Suite A `+0.59%`, `0 MiB` VRAM, `16/16` parity) | FIXED |
+| [DEF-062](defects/DEF-062.md) | 2026-12-30 | ggml-cuda / nano-kv-cache, parallel multi-CTA `SIEVE`, overlapped `int4` K+V copy, `self_v_idxs` sharing, and deduplicated `kv_window_drop` (`kv_window* 67.804 -> 54.044 ms` `-20.29%`, `-4,299` launches, `copy -21.59%`, `assign -13.41%`, `drop -50.0%` calls, clean Suite A `+0.96%`, `18/18` parity; 1-CTA fusion rejected at `+49.1%`) | FIXED |
