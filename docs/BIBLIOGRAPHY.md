@@ -1,6 +1,6 @@
 # Bibliography and Scientific Context Registry
 
-This index catalogs the 74 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
+This index catalogs the 75 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
 
 Scopes: `cuda` (CUDA/CPU backend and runtime), `model` (Qwen4/DFlash2 architecture), `quant` (active weight/activation formats), `kv` (KV cache and 3-tier memory), `spec` (DFlash2 speculative decoding), `method` (roofline, benchmarking, and numerical verification).
 
@@ -84,6 +84,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-077](bibliography/BIB-077.md) | Grammar-as-a-Drafter and agentic structured speculative decoding | spec | web, code, derived, candidate |
 | [BIB-078](bibliography/BIB-078.md) | Native-exact CPU-GPU MoE parity and tensor-granularity scheduling | cuda | web, code, derived, candidate |
 | [BIB-079](bibliography/BIB-079.md) | CUDA-Graph-aware speculative budgeting and draft-verify overlap | spec | web, code, derived, candidate |
+| [BIB-080](bibliography/BIB-080.md) | MoE expert eviction Belady gaps and trace replay hygiene | cuda | web, code, derived, candidate |
 
 ## Active Subsystem Context Map
 
@@ -92,7 +93,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | Silicon roofline and host interconnect | `BIB-001`, `BIB-023`, `BIB-030`, `BIB-037`, `BIB-044` | `DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-021`, `DEF-044` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cpu/moe-fast/` |
 | Sparse attention (QSA) and host KV window | `BIB-002`, `BIB-006`, `BIB-011`, `BIB-016`, `BIB-020`, `BIB-044`, `BIB-047`, `BIB-048`, `BIB-051`, `BIB-055`, `BIB-059`, `BIB-064`, `BIB-075`, `BIB-076` | `DEF-025`, `DEF-033`, `DEF-035`, `DEF-038`, `DEF-040`, `DEF-045`, `DEF-046`, `DEF-048`, `DEF-050` | `src/models/qwen4exp-qsa.cpp`, `src/memory/`, `ggml/src/ggml-cuda/attention/` |
 | Gated DeltaNet (`F32` recurrent state) | `BIB-003`, `BIB-018`, `BIB-019`, `BIB-046`, `BIB-048`, `BIB-065`, `BIB-066`, `BIB-072`, `BIB-075`, `BIB-076` | `DEF-005`, `DEF-007`, `DEF-016` | `src/models/qwen4exp-gdn.cpp`, `src/memory/nano-memory-recurrent.cpp`, `ggml/src/ggml-cuda/recurrent/` |
-| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034`, `BIB-035`, `BIB-036`, `BIB-037`, `BIB-050`, `BIB-054`, `BIB-057`, `BIB-061`, `BIB-062`, `BIB-074`, `BIB-078` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
+| Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034`, `BIB-035`, `BIB-036`, `BIB-037`, `BIB-050`, `BIB-054`, `BIB-057`, `BIB-061`, `BIB-062`, `BIB-074`, `BIB-078`, `BIB-080` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
 | Hyper-connections (`dsv4_hc`) and `io_uring` PLE | `BIB-005`, `BIB-008`, `BIB-034`, `BIB-049`, `BIB-050`, `BIB-054`, `BIB-060`, `BIB-063`, `BIB-067`, `BIB-070` | `DEF-001`, `DEF-016`, `DEF-017`, `DEF-020`, `DEF-047`, `DEF-052`, `DEF-053`, `DEF-056`, `DEF-058` | `src/models/qwen4exp-{ple,graph}.cpp`, `src/model/nano-mmap.cpp`, `ggml/src/ggml-cuda/elementwise/dsv4-hc.cu`, `ggml/src/ggml-cuda/speculative/ple-sync.cu` |
 | Active quantization and GEMM/GEMV kernels | `BIB-007`..`BIB-010`, `BIB-013`, `BIB-032`, `BIB-037`, `BIB-043`, `BIB-049`, `BIB-056`, `BIB-060`, `BIB-062`, `BIB-063`, `BIB-065`, `BIB-071` | `DEF-002`, `DEF-005`, `DEF-007`, `DEF-021`, `DEF-023`, `DEF-026`, `DEF-041`, `DEF-047`, `DEF-055`, `DEF-057`, `DEF-058` | `ggml/src/core/ggml-quants.c`, `ggml/src/ggml-cuda/matmul/`, `ggml/src/ggml-cpu/quants/` |
 | `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026`, `BIB-038`, `BIB-039`, `BIB-040`, `BIB-041`, `BIB-052`, `BIB-068`, `BIB-069`, `BIB-070`, `BIB-072`, `BIB-073`, `BIB-077`, `BIB-079` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
@@ -130,6 +131,7 @@ Open ideas that respect the engine invariants (untouched `UD-Q4_K_XL` weights, K
 26. **Grammar-as-a-Drafter and `XGrammar-2` `TagDispatch` (`BIB-077`):** measure forced out-degree-1 token fraction on `--tools` traces, then merge grammar-forced tokens with `DFlash2` draft rows (`common/speculative/speculative.cpp`) while keeping target trunk GDN/KV forward passes exact within `MAX_DECODE_GRAPHS = 12`.
 27. **Native-exact CPU-GPU parity tracking (`BIB-078`):** `nano-inference` already shares one pinned host layout (`moe-cache-host.cpp`); revisit `TwinCore` `Q8_1`-aligned CPU arithmetic only if `-np > 1` multi-turn logs show prefix-cache thrashing from CPU-vs-GPU greedy flips.
 28. **CUDA-Graph-aware lossless verify budgeting (`BIB-079`):** fit discrete `T_graph(2..8)` latencies and position-calibrated acceptance rates (`BudgetSpec`) to replace fixed `p_path = 0.4` inside `common_speculative_impl_dflash2::draft`, plus skip unused tail selector rows (`0 MiB` VRAM).
+29. **Offline Belady MIN gap audit on `"MCT1"` MoE traces (`BIB-080`):** build a disjoint-workload trace simulator over `NANO_MOE_CACHE_TRACE` (`src/moe/moe-cache-copy.cpp`, never used for latency per `moe-cache.cpp:161`) comparing `moe_cache_lru` (`crf_half_life in {32..512}`), `LRU`, `SIEVE`/`S3-FIFO`, and Belady MIN before modifying `cache-ops.cu`.
 
 ## Ruled Out on This Hardware
 
