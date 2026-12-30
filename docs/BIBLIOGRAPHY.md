@@ -144,5 +144,8 @@ Open ideas that respect the engine invariants (untouched `UD-Q4_K_XL` weights, K
 - Routing narrow `Q8_0` matmuls (`ncols >= 5`) from `mmq-few` back to scalar `MMVQ` (`DEF-023`).
 - Fusing `moe_weighted_reduction` into `dsv4_hc_post` (`DEF-017`) or `atomicAdd` router + top-k fusion (`DEF-026`).
 - Optimizing asynchronous off-critical-path `cache_book` (`DEF-054`).
+- `SAM / SuffixDecoding` host suffix automaton gated ahead of `DFlash v9 Q4_K` (`EXP-01`, `BIB-041`, reverted; see [speculative.md](speculative.md)).
 - `SVIP` per-step Shannon entropy stopping and `p_path` recalibration (`EXP-02`, `BIB-040`, reverted; see [speculative.md](speculative.md)).
+- Exact Bellman/Viterbi MAP DP over the `16 x 16` `DFlash2` lattice (`EXP-06`, `BIB-052`, reverted; see [speculative.md](speculative.md)).
+- Base-2 `exp2f` + warp-uniform `__any_sync` lazy `VKQ` rescaling in `flash_attn_ext_vec_gqa8_q8_0_ptx` (`EXP-07`, `BIB-055`, reverted; KV memory/latency bound on `sm_89`).
 - Hopper/Blackwell-only primitives (PDL, clusters, DSMEM, TMA, `wgmma`) on `sm_89` (`DEF-008`).
