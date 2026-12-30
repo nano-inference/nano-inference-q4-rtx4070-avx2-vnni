@@ -122,6 +122,21 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
 - **Hybrid `(p_path, H)`:** `(0.25, 1.00)` `174.20` (`-5.68%`), `(0.30, 1.00)` `174.36` (`-5.60%`), `(0.35, 1.10)` `176.36` (`-4.52%`).
 - **Root cause and disposition:** Phase 2 A-B-B-A was skipped (best non-baseline `-0.54% < +1.0%` gate). At matched acceptance and step latency (`H = 1.25`: `acc 67.3%`, `14.470 ms/step` vs `p_path = 0.45`: `acc 68.4%`, `14.535 ms/step`), `SVIP` yields fewer `tok/step` (`2.573` vs `2.636`, `-2.0%` slower) because per-step Shannon entropy ignores cumulative chain survival probability $\prod_{j=1}^{k} p_j$, which equals the exact marginal expected accepted tokens of appending step $k$. The `EXP-02` implementation was cleanly reverted.
 
+#### `EXP-06` — Exact Bellman Expected-Accepted & Viterbi MAP Lattice Decoding (`BIB-052`) — **REJECTED (NO-GO, reverted)**
+
+- **Setup:** Added standalone `common/speculative/dflash2-lattice.h` and `--spec-draft-lattice {greedy,bellman,viterbi}` over `DFlash2`'s already-materialized `16 x 16` bilinear transition lattice (`common/speculative/speculative.cpp`). Unit-tested in `tests/test-dflash-lattice.cpp` against brute-force enumeration across 50 random `4 x 5` trellises (`p_path` in `{0.0, 0.25}`), coherent-branch recovery, trap rejection, and edge cases; `i5-12600K` cost `greedy 0.048 us/call`, `bellman 5.118 us/call`, `viterbi 0.089 us/call` (`13/13` CTest pass). Evaluated on RTX 4070 (`NANO_SPEC_TAPE_TEXT=1`, 1 round = `2,048` predicted tokens/config, `5/5` exact SHA-256 parity on Suite A, `3/3` on Suite B, peak VRAM `11,647 MiB` Suite A / `11,819-11,823 MiB` Suite B, `0` graph reallocs, `0` warnings).
+- **Suite A (`prose`, `code`, `math`, `tool_call`):**
+  - `greedy (p_path = 0.40)`: **`184.42 tok/s`** (`acc 65.7%`, `meanL 3.10`, `tok/step 2.720`, `ms/step 14.748`).
+  - `bellman (p_path = 0.40)`: `181.65 tok/s` (`-1.50%`, branched `6/816 = 0.7%`, `acc 64.6%`, `meanL 3.06`, `tok/step 2.681`).
+  - `viterbi (p_path = 0.40)`: `178.37 tok/s` (`-3.28%`, branched `5/813 = 0.6%`, `acc 65.2%`, `meanL 3.09`, `tok/step 2.691`).
+  - `bellman (p_path = 0.35)`: `180.89 tok/s` (`-1.91%`, branched `9/791 = 1.1%`, `acc 63.8%`, `meanL 3.13`, `tok/step 2.768`).
+  - `viterbi (p_path = 0.35)`: `178.86 tok/s` (`-3.01%`, branched `8/800 = 1.0%`, `acc 61.8%`, `meanL 3.08`, `tok/step 2.734`).
+- **Suite B (`code_refactor`, `code_bugfix`, `json_inventory`, `log_triage`):**
+  - `greedy (p_path = 0.40)`: `221.60 tok/s` (`acc 81.0%`, `meanL 5.21`, `tok/step 4.983`, `ms/step 22.486`).
+  - `bellman (p_path = 0.40)`: `224.05 tok/s` (`+1.11%`, branched `3/466 = 0.6%`, `acc 81.8%`, `meanL 5.24`, `tok/step 5.020`).
+  - `viterbi (p_path = 0.40)`: `224.26 tok/s` (`+1.20%`, branched `3/462 = 0.6%`, `acc 80.9%`, `meanL 5.28`, `tok/step 5.069`).
+- **Root cause and disposition:** Phase 2 A-B-B-A was skipped (Suite A regressed below the `-0.5%` gate). `DFlash v9 Q4_K`'s `16 x 16` bilinear transition lattice is sharply peaked, so exact Bellman and Viterbi DP agree with greedy `std::max_element` on **`98.9%-99.4%`** of rounds (`0.6%-0.7%` branching at `p_path = 0.40`, `1.0%-1.1%` at `p_path = 0.35`), leaving negligible headroom. The `EXP-06` implementation was cleanly reverted.
+
 ## Trade-offs and Known Pitfalls
 
 - **Acceptance sensitivity:** Throughput varies sharply by workload predictability (`~141 tok/s` prose vs `~271 tok/s` code at 190k context). High request temperatures reduce draft acceptance and push MoE layers toward higher miss counts.
