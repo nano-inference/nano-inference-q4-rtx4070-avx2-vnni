@@ -44,7 +44,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-037](bibliography/BIB-037.md) | Alder Lake AVX2/AVX-VNNI microarchitecture and low-bit CPU GEMM | cuda | ref, web, code, measured, derived |
 | [BIB-038](bibliography/BIB-038.md) | Block-diffusion parallel drafting and information-theoretic acceptance bounds | spec | ref, web, code, measured, derived |
 | [BIB-039](bibliography/BIB-039.md) | MoE expert-union scattering and cost-aware speculative verification | spec | web, code, measured, derived, candidate |
-| [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, derived, candidate |
+| [BIB-040](bibliography/BIB-040.md) | Adaptive draft stopping, speculation trees vs chains, and grammar masking | spec | web, code, measured, derived, candidate |
 | [BIB-041](bibliography/BIB-041.md) | Zero-VRAM auxiliary drafting via suffix structures and vocabulary shortlists | spec | web, code, measured, derived, rejected |
 | [BIB-042](bibliography/BIB-042.md) | Persistent megakernels and SM-level task graphs without Hopper PDL | cuda | ref, web, code, derived, candidate |
 | [BIB-043](bibliography/BIB-043.md) | Mixed-precision GPU GEMM pipelining and fused Stream-K epilogues | cuda | web, code, measured, derived, candidate |

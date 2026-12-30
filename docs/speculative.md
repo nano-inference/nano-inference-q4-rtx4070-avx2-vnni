@@ -113,6 +113,15 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
   - SAM fired on `21/1,394` rounds with only **`35.3%`** acceptance (`48/136` tokens), lowering `tok/step` from `2.619` to `2.601` (overall acc `61.94%` -> `60.91%`, peak VRAM `11,649` vs `11,647 MiB`).
 - **Root cause and disposition:** `DFlash v9 Q4_K` already runs in `~1-2 ms/round` and achieves `82.5%` acceptance (`5.17 tok/step`, up to `6.28` on JSON) on copy-heavy prompts. Skipping `DFlash v9` on a blind `>= 5`-token suffix match loses more `tok/step` on small mutations (indices, timestamps, math steps, renamed identifiers) than skipping the neural drafter saves. The `EXP-01` implementation was cleanly reverted.
 
+#### `EXP-02` — `SVIP` Per-Step Shannon Entropy Stopping & `p_path` Recalibration (`BIB-040`) — **REJECTED (NO-GO, reverted)**
+
+- **Setup:** Added `--spec-draft-max-entropy H` (nats) stopping `DFlash v9 Q4_K` drafting whenever conditional step entropy $H(q_i) > \tau_H$ over the `selector_top_k = 16` distribution (`common/speculative/speculative.cpp`). Evaluated via a 15-config Phase 1 sweep on Suite A (`prose`, `code`, `math`, `tool_call`, `2,048` predicted tokens/config, `NANO_SPEC_TAPE_TEXT=1`, `15/15` exact SHA-256 parity across all 4 workloads, peak VRAM `11,645-11,647 MiB`, `0` graph reallocs, `0` warnings, GPU clock `2820-2835 MHz`, `48-55 C`).
+- **Baseline `(p_path = 0.40, H = 0.00)`:** **`184.70 tok/s`** (`prose 140.50`, `code 205.48`, `math 257.63`, `tool_call 171.42`, `acc 65.7%`, `meanL 3.10`, `tok/step 2.720`, `ms/step 14.726`).
+- **`p_path` recalibration (`H = 0.00`):** `0.20` `183.71` (`-0.54%`, `tok/step 2.864`, `ms/step 15.592`), `0.25` `182.46` (`-1.21%`), `0.30` `181.35` (`-1.81%`), `0.35` `183.40` (`-0.70%`), `0.45` `181.34` (`-1.82%`), `0.50` `181.71` (`-1.62%`), `0.60` `174.48` (`-5.53%`, `tok/step 2.444`, `ms/step 14.007`). Confirms built-in default **`p_path = 0.40`** is empirically optimal on RTX 4070.
+- **Pure `SVIP` (`p_path = 0.00`):** `H = 0.60` `159.43` (`-13.68%`), `H = 0.80` `168.16` (`-8.96%`), `H = 1.00` `174.43` (`-5.56%`), `H = 1.25` `177.81` (`-3.73%`, `acc 67.3%`, `tok/step 2.573`, `ms/step 14.470`).
+- **Hybrid `(p_path, H)`:** `(0.25, 1.00)` `174.20` (`-5.68%`), `(0.30, 1.00)` `174.36` (`-5.60%`), `(0.35, 1.10)` `176.36` (`-4.52%`).
+- **Root cause and disposition:** Phase 2 A-B-B-A was skipped (best non-baseline `-0.54% < +1.0%` gate). At matched acceptance and step latency (`H = 1.25`: `acc 67.3%`, `14.470 ms/step` vs `p_path = 0.45`: `acc 68.4%`, `14.535 ms/step`), `SVIP` yields fewer `tok/step` (`2.573` vs `2.636`, `-2.0%` slower) because per-step Shannon entropy ignores cumulative chain survival probability $\prod_{j=1}^{k} p_j$, which equals the exact marginal expected accepted tokens of appending step $k$. The `EXP-02` implementation was cleanly reverted.
+
 ## Trade-offs and Known Pitfalls
 
 - **Acceptance sensitivity:** Throughput varies sharply by workload predictability (`~141 tok/s` prose vs `~271 tok/s` code at 190k context). High request temperatures reduce draft acceptance and push MoE layers toward higher miss counts.
