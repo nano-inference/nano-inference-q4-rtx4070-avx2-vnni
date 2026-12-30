@@ -1,41 +1,50 @@
-# Bibliography and scientific model registry
+# Bibliography and Scientific Context Registry
 
-This folder holds one file per entry, `BIB-<NNN>.md`. The index is [docs/BIBLIOGRAPHY.md](../BIBLIOGRAPHY.md). The entries belong to the CUDA backend optimization effort in this repository on an RTX 4070 (`AD104`, `sm_89`).
+This directory stores one file per entry (`BIB-<NNN>.md`) and serves as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). The index is [docs/BIBLIOGRAPHY.md](../BIBLIOGRAPHY.md).
+
+Git history records past experiments and removed code. Documentation and bibliography entries describe only the **current state** of the engine: active models, verified source paths, active kernels, hardware ceilings, and open research concepts compatible with current invariants.
 
 Where to look:
-- What an entry is about and what kind of evidence it has: the index.
-- Whether an idea works, was refuted, or is open on the RTX 4070: [docs/DEFECTS.md](../DEFECTS.md).
+- Active subsystem map, entry index, and open research directions: [docs/BIBLIOGRAPHY.md](../BIBLIOGRAPHY.md).
+- Active fixed defects, hardware ceilings, and disproved optimization hypotheses: [docs/DEFECTS.md](../DEFECTS.md).
+- Architecture, execution flows, 200k memory layout, and operational caveats: [docs/ARCHITECTURE_FLOWS.md](../ARCHITECTURE_FLOWS.md).
 
-## Provenance tags
+## Provenance Tags
 
-Every claim in an entry carries one of these tags:
-- `STANDARD_REFERENCE`: a published paper, textbook or vendor manual that is cited from standard literature. Unless the entry says otherwise, the original was not opened in this workspace, so no page numbers, DOIs or equation numbers are claimed.
-- `VERIFIED_SOURCE_CODE`: a formula, block layout, kernel structure or threshold read in the source files of this repository. Name the file and, where it helps, the commit.
-- `MEASURED_LOCAL`: a number measured on this machine. Always name the card, the date and the result file or command. Older entries often leave this out. In entries of the CUDA effort the tag means the RTX 4070 (CUDA `13.4.92`, driver `620.73.04`, raw data under `profiling/`).
-- `DERIVED`: calculated from hardware data, source code or measured values. A projected speed is `DERIVED`, never `MEASURED_LOCAL`.
-- `ASSUMED`: a guess or threshold that fits the tested models (`Qwen3.8-27B` and `Qwen4-35B-A3B`) and is not proven in general.
-- `WEB_VERIFIED`: the cited page was opened in this workspace, and its title and identifier match the citation. Numbers from such a source are the claims of its authors for their hardware. Sources that could not be opened are marked `UNVERIFIED`.
-- `CANDIDATE`: a proposal. Its gains are estimates until a measurement replaces them.
+Every factual claim in an entry carries one of these tags:
+- `STANDARD_REFERENCE`: a published paper, textbook, or vendor manual cited from standard literature. Unless noted otherwise, page, DOI, and equation numbers are omitted when the primary document is not stored in this workspace.
+- `VERIFIED_SOURCE_CODE`: a formula, block layout, kernel structure, dispatch threshold, or invariant read directly from current source files in `/projects/nano`, naming the exact file path.
+- `MEASURED_LOCAL`: a number measured on the target RTX 4070 / `i5-12600K` Linux system using the active `nano-server`, `nano-perplexity`, `ctest`, `test-tiled-mulmat`, or `test-backend-ops` binaries.
+- `DERIVED`: calculated from hardware specifications, source code, or measured values. A projected speed is `DERIVED`, never `MEASURED_LOCAL`.
+- `ASSUMED`: a modeling assumption scoped to `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` at `-c 204800`.
+- `WEB_VERIFIED`: a cited external page whose title and identifier were checked when the entry was authored. Numbers from external papers reflect the authors' hardware.
+- `CANDIDATE`: an open idea or unimplemented mechanism compatible with current engine invariants.
 
-Two rules for wording:
-- Output of the compiler (registers, spills, instruction counts) is not a measurement of speed.
-- "KL = 0", "bit-exact" and "lossless" need a comparison with a reference: the command, the reference file, the build and the result. Without it, write that the change is lossless by design in exact arithmetic and was not measured.
+Wording rules:
+- Compiler output (register counts, spills, instruction counts) is not a measurement of end-to-end speed.
+- Claims of `KL = 0`, `bit-exact`, or `lossless` require comparison against a named reference (`nano-perplexity --kl-divergence`, `test-backend-ops`, or `NANO_SPEC_TAPE_TEXT=1`). Otherwise state that the method is lossless in exact arithmetic.
 
-## Rules for entries
+## Rules for Entries
 
-1. One file `BIB-<NNN>.md`, starting on line 1 with `## BIB-<NNN> - <Title>`. The title names the topic. It holds no speeds and no exclamation marks.
-2. English prose in plain ASCII, without em dashes, arrows or mathematical symbols outside KaTeX. No line breaks inside a sentence.
-3. Equations in KaTeX (`$...$` or `$$...$$`) with a table of symbols (`| Symbol | Meaning | Unit |`), followed by `**Validity:**`, `**Adaptations:**`, `**Implementation:**` and `**Checks:**`.
-4. Name related `BIB-<NNN>` and `DEF-<NNN>` entries. When a new entry cites an older one, add it to the line `**Cited by candidate entries:**` of the older one, so that links work in both directions.
-5. Ids of entries (`BIB`), defects (`DEF`) and candidates (`CAND`) are never reused, renumbered or deleted. New candidates go to the end of their list in the index file.
-6. When a later result contradicts an entry, keep the text and add a line below the title: `**Correction (YYYY-MM-DD):** <what is wrong, what is right, and the source>`.
-7. Before you propose a technique, look for it in DEFECTS.md. A proposal names the test that would refute it.
+1. One file `BIB-<NNN>.md`, starting on line 1 with `## BIB-<NNN> - <Title>`. The title names the topic concisely with no speeds and no exclamation marks.
+2. Plain ASCII prose throughout, with no non-ASCII bytes and no ASCII arrows (`->`) outside KaTeX (`$\to$`) or fenced code blocks.
+3. Standard section structure in every file:
+   - `**Reference:**`
+   - `**Status:**` (provenance bullets)
+   - KaTeX equations (`$...$` or `$$...$$`) with a symbol table (`| Symbol | Meaning | Unit |`)
+   - `**Validity:**`
+   - `**Adaptations:**`
+   - `**Implementation:**` (verified existing paths in `/projects/nano` only)
+   - `**Checks:**`
+   - `**Related:**` (existing `BIB-<NNN>` and `DEF-<NNN>` IDs only)
+4. Numeric `BIB` and `DEF` IDs are stable and never renumbered or reused when obsolete entries are deleted.
+5. Do not add historical changelogs, deleted file paths, obsolete model/quant benchmarks, or `Correction` history stacks; update entries in place so each file directly represents the current codebase.
+6. Before proposing a kernel or scheduling change, check [docs/DEFECTS.md](../DEFECTS.md) to avoid repeating documented `WONTFIX` constraints or disproved hypotheses.
 
-## Rows of the index
+## Index Columns
 
-`| ID | Topic | Scope | Evidence | Note |`
+`| ID | Topic | Scope | Evidence |`
 
-- Topic: at most 110 characters, what the entry is about, without results.
-- Scope: `cuda`, `spec`, `model`, `quant`, `kv` or `method`. A `+` marks extra sections on chip or power physics, `off` marks an entry outside the scope of the project.
-- Evidence: the short form of the tags above (`ref`, `code`, `measured`, `derived`, `assumed`, `web`).
-- Note: only when the entry was checked again, a few words.
+- `Topic`: concise present-state description (no speeds).
+- `Scope`: `cuda`, `spec`, `model`, `quant`, `kv`, or `method`.
+- `Evidence`: short form of the provenance tags above (`ref`, `code`, `measured`, `derived`, `assumed`, `web`, `candidate`).
