@@ -1,6 +1,6 @@
 # Nano Inference: Technical Architecture, Execution Flows, and Failure Modes
 
-Nano Inference is a specialized inference engine for `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` (`DFlash v9 Q4_K`) speculative decoding at 200k context (`-c 204800`, `Q8_0` KV cache, `F32` GDN recurrent state, 8 active routed experts) on a single 12 GiB NVIDIA RTX 4070 (`AD104`, `sm_89`) paired with an Intel Core `i5-12600K` and 64 GiB DDR5-4800 over PCIe 4.0 x8 (Linux).
+Nano Inference is a specialized inference engine for `Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` (`dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) speculative decoding at 200k context (`-c 204800`, `Q8_0` KV cache, `F32` GDN recurrent state, 8 active routed experts) on a single 12 GiB NVIDIA RTX 4070 (`AD104`, `sm_89`) paired with an Intel Core `i5-12600K` and 64 GiB DDR5-4800 over PCIe 4.0 x8 (Linux).
 
 Every component is sized directly to that target envelope: 2 model architectures (`qwen4exp`, `dflash2`), 2 binaries (`nano-server`, `nano-perplexity`), 47 forward-only GGML ops (`8` unary, `1` GLU: `SWIGLU`), and dual-engine CUDA `sm_89` PTX + x86-64 `AVX2/AVX-VNNI` execution.
 
@@ -15,7 +15,7 @@ Every component is sized directly to that target envelope: 2 model architectures
 | Host CPU (`i5-12600K`) | 6 P-cores + 4 E-cores (`AVX2`, `AVX-VNNI`, `F16C`) | Pin MoE miss workers to the 6 P-cores (`-t 6`, leaving >= 2 CPUs free); dynamic 64 KiB work-stealing |
 | Host Memory | 64 GiB DDR5-4800 | `65-67 GB/s` DRAM read bandwidth shared between CPU MoE miss compute and PCIe DMA copies (`--moe-cache-cpu-share 0.7`) |
 | Target Model (`Qwen4-35B-A3B-UD-Q4_K_XL`) | 40 layers (30 GDN `F32` + 10 QSA `Q8_0` sparse attn), 256 routed experts (top-8, `n_embd=2048`, `n_ff_exp=512`) + shared expert, `hc=4`, `248,320` vocab, `10.73 GiB` `IQ4_NL` PLE | `-lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7`; `~8,083 MiB` effective MoE VRAM cache with compute-buffer borrowing |
-| Drafter (`DFlash v9 Q4_K`) | 5 block-diffusion layers (20 local convs/round) + rank-256 top-k candidate selector lattice | Block size 8 (1 anchor + up to 7 draft tokens), adaptive early truncation `--spec-draft-p-path 0.4`, `15.9 MiB` reserve |
+| Official Drafter (`DFlash v9 Q4_K`) | `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf` (`Hf_Dflash2_V9`, `291.2 MiB` GGUF, `F32`/`Q4_K`/`Q8_0`), 5 block-diffusion layers (20 local convs/round) + rank-256 top-k candidate selector lattice | Block size 8 (1 anchor + up to 7 draft tokens, default `n_max=7`, `p_path=0.4`), `15.9 MiB` reserve; `+6.8%` vs base `Q4_K_M` / `1.69x` vs `no-draft`, `116 MiB` lower peak VRAM than `v9 Q8_0` |
 | Engine Surface | `tools/` + `common/` + `include/` + `src/` + `ggml/` | 47 forward-only GGML ops, single-direction acyclic include DAG, no virtual dispatch on model/chat/memory hot paths |
 
 ---
@@ -345,9 +345,9 @@ flowchart LR
 
 ---
 
-## 6. DFlash2 Speculative Decoding Pipeline
+## 6. DFlash2 Speculative Decoding Pipeline (`DFlash v9 Q4_K`)
 
-DFlash2 generates up to `7` candidate draft tokens in a single parallel block-diffusion pass conditioned on target hidden features (`t_layer_inp`). Adaptive path truncation (`--spec-draft-p-path 0.4`) avoids the MoE routing penalty of full 8-token verification on low-confidence steps while preserving 8-token bursts when the draft is confident.
+The official drafter `DFlash v9 Q4_K` (`dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) generates up to `7` candidate draft tokens in a single parallel block-diffusion pass conditioned on target hidden features (`t_layer_inp`). Built-in defaults (`--spec-type draft-dflash2` auto-selected for DFlash2 GGUFs, `--spec-draft-n-max 7`, `--spec-draft-p-path 0.4`) avoid the MoE routing penalty of full 8-token verification on low-confidence steps while preserving 8-token bursts when the draft is confident.
 
 ```mermaid
 sequenceDiagram

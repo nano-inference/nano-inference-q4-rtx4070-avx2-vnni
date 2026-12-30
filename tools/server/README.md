@@ -1,6 +1,6 @@
 # `nano-server` HTTP Server Reference
 
-`nano-server` is a single-model HTTP inference server built for `Qwen4-35B-A3B` (`UD-Q4_K_XL`) + `DFlash2` (`DFlash v9 Q4_K`) on Linux with an NVIDIA RTX 4070 (`sm_89`) and `AVX2/AVX-VNNI` x86-64 CPU.
+`nano-server` is a single-model HTTP inference server built for `Qwen4-35B-A3B` (`UD-Q4_K_XL`) + official drafter `DFlash v9 Q4_K` (`dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) on Linux with an NVIDIA RTX 4070 (`sm_89`) and `AVX2/AVX-VNNI` x86-64 CPU.
 
 It listens on `http://127.0.0.1:9931` by default. It does **not** include built-in TLS, a web UI, router mode (multi-model management), multimodal/vision endpoints, embeddings, reranking, or an MCP/tool-execution runtime.
 
@@ -24,7 +24,8 @@ Binary path: `./build/bin/nano-server`.
 ```bash
 ./build/bin/nano-server \
     -m /path/to/Qwen4-35B-A3B-UD-Q4_K_XL.gguf \
-    -md /path/to/DFlash-v9-Q4_K.gguf \
+    -md /path/to/dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf \
+    -ctkd q8_0 -ctvd q8_0 \
     --spec-type draft-dflash2 \
     --spec-draft-n-max 7 \
     --spec-draft-p-path 0.4 \
@@ -69,12 +70,12 @@ See [docs/speculative.md](../../docs/speculative.md) for full details.
 
 | Flag | Env Var | Notes |
 |---|---|---|
-| `--spec-type TYPE` | `NANO_ARG_SPEC_TYPE` | `none` or `draft-dflash2`. |
-| `-md, --spec-draft-model FNAME` | `NANO_ARG_SPEC_DRAFT_MODEL` | DFlash2 draft GGUF path. |
-| `--spec-draft-n-max N` | `NANO_ARG_SPEC_DRAFT_N_MAX` | Max draft tokens (`7` for `DFlash v9`; default: `3`). |
+| `--spec-type TYPE` | `NANO_ARG_SPEC_TYPE` | `none` or `draft-dflash2` (auto-selected when `-md` points to a DFlash2 GGUF). |
+| `-md, --spec-draft-model FNAME` | `NANO_ARG_SPEC_DRAFT_MODEL` | DFlash2 draft GGUF path (official: `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`). |
+| `--spec-draft-n-max N` | `NANO_ARG_SPEC_DRAFT_N_MAX` | Max draft tokens (default: `7`, matching `DFlash v9`'s 8-token block). |
 | `--spec-draft-n-min N` | `NANO_ARG_SPEC_DRAFT_N_MIN` | Minimum draft tokens (default: `0`). |
 | `--spec-draft-n-ubatch N` | `NANO_ARG_SPEC_DRAFT_N_UBATCH` | Draft physical batch size (`0` = same as `--ubatch-size`). |
-| `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Truncate draft when cumulative path probability falls below `P` (target: `0.4`). |
+| `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Truncate draft when cumulative path probability falls below `P` (default: `0.40`; `0` = off). |
 | `--spec-draft-p-min P` | `NANO_ARG_SPEC_DRAFT_P_MIN` | Per-step minimum selector probability (default: `0.00`). |
 | `--spec-draft-sampling MODE` | `NANO_ARG_SPEC_DRAFT_SAMPLING` | `greedy` (default) or `probabilistic`. |
 

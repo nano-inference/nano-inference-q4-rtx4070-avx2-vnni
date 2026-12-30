@@ -1,6 +1,6 @@
 # Bibliography and Scientific Context Registry
 
-This index catalogs the 29 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
+This index catalogs the 29 active bibliography entries serving as a **present-only rich context source** for `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` at `-c 204800` on a single 12 GiB RTX 4070 `AD104` / `sm_89`, Intel Core `i5-12600K` `AVX2/AVX-VNNI`, 64 GiB DDR5-4800, PCIe 4.0 x8, Linux). Entry rules and provenance tags are in [bibliography/README.md](bibliography/README.md).
 
 Scopes: `cuda` (CUDA/CPU backend and runtime), `model` (Qwen4/DFlash2 architecture), `quant` (active weight/activation formats), `kv` (KV cache and 3-tier memory), `spec` (DFlash2 speculative decoding), `method` (roofline, benchmarking, and numerical verification).
 
@@ -50,7 +50,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | Hybrid GPU/CPU MoE cache and miss pool | `BIB-004`, `BIB-027`, `BIB-034` | `DEF-001`..`DEF-003`, `DEF-017`, `DEF-026`, `DEF-030`, `DEF-032`, `DEF-034`, `DEF-039`..`DEF-041`, `DEF-051`, `DEF-053`..`DEF-055` | `src/moe/`, `ggml/src/ggml-cuda/moe/`, `ggml/src/ggml-cpu/moe-fast/` |
 | Hyper-connections (`dsv4_hc`) and `io_uring` PLE | `BIB-005`, `BIB-008`, `BIB-034` | `DEF-001`, `DEF-016`, `DEF-017`, `DEF-020`, `DEF-047`, `DEF-052`, `DEF-053`, `DEF-056`, `DEF-058` | `src/models/qwen4exp-{ple,graph}.cpp`, `src/model/nano-mmap.cpp`, `ggml/src/ggml-cuda/elementwise/dsv4-hc.cu`, `ggml/src/ggml-cuda/speculative/ple-sync.cu` |
 | Active quantization and GEMM/GEMV kernels | `BIB-007`..`BIB-010`, `BIB-013`, `BIB-032` | `DEF-002`, `DEF-005`, `DEF-007`, `DEF-021`, `DEF-023`, `DEF-026`, `DEF-041`, `DEF-047`, `DEF-055`, `DEF-057`, `DEF-058` | `ggml/src/core/ggml-quants.c`, `ggml/src/ggml-cuda/matmul/`, `ggml/src/ggml-cpu/quants/` |
-| `DFlash2` block-diffusion speculation | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
+| `DFlash2` block-diffusion speculation (`DFlash v9 Q4_K`) | `BIB-012`, `BIB-019`, `BIB-025`, `BIB-026` | `DEF-009`, `DEF-031`, `DEF-040`, `DEF-042`, `DEF-043` | `common/speculative/`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`, `tools/server/server-spec.h` |
 | CUDA graphs, primitives, and verification | `BIB-013`, `BIB-014`, `BIB-024`, `BIB-029`, `BIB-031`, `BIB-033` | `DEF-009`, `DEF-031`, `DEF-036`, `DEF-040`, `DEF-048`, `DEF-049`, `DEF-053`, `DEF-056`..`DEF-058` | `ggml/src/ggml-cuda/runtime/`, `ggml/src/ggml-cuda/elementwise/`, `src/runtime/`, `tools/perplexity/` |
 
 ## Active Research Directions

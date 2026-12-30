@@ -2,7 +2,7 @@
 
 > For current architecture diagrams, execution flows, and 200k memory layouts, see [ARCHITECTURE_FLOWS.md](ARCHITECTURE_FLOWS.md). For scientific models, hardware ceilings, and source-verified subsystem context, see [BIBLIOGRAPHY.md](BIBLIOGRAPHY.md).
 
-This ledger tracks the active fixed defects, hardware/OS constraints, and disproved optimization hypotheses relevant to `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` on RTX 4070 `AD104` / `sm_89`, `i5-12600K` `AVX2/AVX-VNNI`, Linux).
+This ledger tracks the active fixed defects, hardware/OS constraints, and disproved optimization hypotheses relevant to `Nano Inference` (`Qwen4-35B-A3B-UD-Q4_K_XL` + official drafter `DFlash v9 Q4_K` on RTX 4070 `AD104` / `sm_89`, `i5-12600K` `AVX2/AVX-VNNI`, Linux).
 It uses a one-file-per-entry layout (`docs/DEFECTS.md` index + one file per entry at `docs/defects/DEF-<NNN>.md`, with no non-entry files inside `docs/defects/`). Numeric IDs are stable and are not renumbered when obsolete entries are pruned.
 
 Status values:
