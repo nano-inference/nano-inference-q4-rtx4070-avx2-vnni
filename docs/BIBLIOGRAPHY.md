@@ -14,7 +14,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-002](bibliography/BIB-002.md) | FlashAttention tiled online softmax, GQA-8 Q8_0 PTX, and KV window | cuda | ref, code, measured |
 | [BIB-003](bibliography/BIB-003.md) | Gated DeltaNet linear attention, chunked WY recurrence, and F32 state | model | ref, code, measured |
 | [BIB-004](bibliography/BIB-004.md) | Sparse MoE routing and hybrid GPU/CPU expert caching | cuda | ref, code, measured |
-| [BIB-005](bibliography/BIB-005.md) | Qwen4 hyper-connections (dsv4_hc) and async io_uring PLE | model | ref, code, measured |
+| [BIB-005](bibliography/BIB-005.md) | Qwen4 hyper-connections (dsv4_hc) and async io_uring PLE | model | ref, web, code, measured |
 | [BIB-006](bibliography/BIB-006.md) | Qwen Sparse Attention lightning indexer and 11-bit radix top-k | model | ref, code, measured |
 | [BIB-007](bibliography/BIB-007.md) | K-quant superblocks (Q4_K, Q5_K, Q6_K) on CUDA and AVX2/AVX-VNNI | quant | ref, code, measured |
 | [BIB-008](bibliography/BIB-008.md) | IQ4_NL non-linear 4-bit lookup quantization for Per-Layer Embeddings | quant | ref, code, measured |
