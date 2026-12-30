@@ -97,6 +97,22 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
 
 *Note on metrics:* with `--spec-draft-p-path 0.4`, low-confidence steps emit `0` draft tokens (1-token fallback, `~9.5 ms`), so `meanL` measures verified draft rounds only while `tok/step` and `ms/step` divide by total target forward steps (`graphs_reused`). On 12 GiB VRAM, **`DFlash v9 Q4_K`** is preferred over `v9 Q8_0` because `v9 Q8_0` adds only `+2.5%` throughput at the cost of `+116 MiB` peak VRAM (`11,763` vs `11,647 MiB`, shrinking usable headroom from `~277 MiB` to `~161 MiB`).
 
+### Evaluated and Rejected Experiments
+
+#### `EXP-01` — Zero-VRAM Host `SAM / SuffixDecoding` Auxiliary Drafter (`BIB-041`) — **REJECTED (NO-GO, reverted)**
+
+- **Setup:** An O(1)-amortized host-RAM suffix automaton (`common/speculative/sam.h`, `0 MiB` VRAM, `14.06 MiB` host RAM at `200k` context, `0.286 us/call` on `i5-12600K`) was gated ahead of `DFlash v9 Q4_K` whenever the prompt/history suffix match length reached `>= tau`, capping proposals to `2..8` target verify tokens to reuse cached CUDA graphs. Evaluated on RTX 4070 (`-c 204800 --moe-cache-mib 7530 --moe-cache-cpu-share 0.7 --cache-ram 1024`) with tape-locked A-B-B-A (`NANO_SPEC_TAPE_TEXT=1`, `8,192` predicted tokens/side per suite, `8/8` exact SHA-256 parity, `0` graph reallocs, `0` warnings).
+- **Suite B threshold sweep** (code-edit/structured copy): `tau = 4` `183.74 tok/s` (`73.7%` SAM acc), `tau = 5` `229.25 tok/s` (`78.5%` SAM acc, selected best), `tau = 6` `228.45 tok/s` (`79.7%` SAM acc).
+- **Suite B A-B-B-A** (`code_refactor`, `code_bugfix`, `json_inventory`, `log_triage`; `tau = 0` vs `tau = 5`):
+  - Aggregate: `226.57` -> `228.96 tok/s` (**`+1.06%`**, paired bootstrap `CI95: [-1.90%, +4.26%]`) — missed the `>= +3%` Go gate and is statistically indistinguishable from zero.
+  - Step/acceptance metrics: overall draft acc `82.48%` -> `78.10%`, `tok/step` `5.172` -> `5.126`, `ms/step` `22.83` -> `22.39`, peak VRAM `11,821` vs `11,823 MiB`. SAM fired on `269/834` rounds (`78.5%` acc, `1,427/1,817` tokens, `18.16 us/sam_draft`).
+  - Per-workload: `code_refactor` `203.86` -> `209.72` (`+2.87%`), `code_bugfix` `244.71` -> `260.25` (`+6.35%`), `json_inventory` `230.83` -> `228.04` (`-1.21%`), `log_triage` `230.93` -> `223.51` (`-3.21%`).
+- **Suite A A-B-B-A** (`prose`, `code`, `math`, `tool_call`; `tau = 0` vs `tau = 5`):
+  - Aggregate: `176.29` -> `175.33 tok/s` (**`-0.55%`**, paired bootstrap `CI95: [-1.84%, +0.16%]`) — failed the non-regression gate.
+  - Per-workload: `prose` `137.85` -> `139.11` (`+0.91%`), `code` `187.16` -> `184.87` (`-1.22%`), `math` `254.22` -> `247.48` (`-2.65%`), `tool_call` `162.36` -> `161.92` (`-0.27%`).
+  - SAM fired on `21/1,394` rounds with only **`35.3%`** acceptance (`48/136` tokens), lowering `tok/step` from `2.619` to `2.601` (overall acc `61.94%` -> `60.91%`, peak VRAM `11,649` vs `11,647 MiB`).
+- **Root cause and disposition:** `DFlash v9 Q4_K` already runs in `~1-2 ms/round` and achieves `82.5%` acceptance (`5.17 tok/step`, up to `6.28` on JSON) on copy-heavy prompts. Skipping `DFlash v9` on a blind `>= 5`-token suffix match loses more `tok/step` on small mutations (indices, timestamps, math steps, renamed identifiers) than skipping the neural drafter saves. The `EXP-01` implementation was cleanly reverted.
+
 ## Trade-offs and Known Pitfalls
 
 - **Acceptance sensitivity:** Throughput varies sharply by workload predictability (`~141 tok/s` prose vs `~271 tok/s` code at 190k context). High request temperatures reduce draft acceptance and push MoE layers toward higher miss counts.
