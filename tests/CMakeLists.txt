@@ -126,3 +126,13 @@ nano_build_and_test(
 # GGML core tests
 nano_build_and_test(test-gguf.cpp LABEL behavior LINK ggml)
 nano_build_and_test(test-alloc.cpp LABEL "behavior backend" LINK ggml)
+
+# Server prompt-cache scheduling tests
+nano_build_and_test(
+    test-prompt-cache.cpp
+    ${PROJECT_SOURCE_DIR}/tools/server/server-common.cpp
+    ${PROJECT_SOURCE_DIR}/tools/server/server-slot-sched.cpp
+    LABEL behavior
+    LINK nano-common vendor::hash
+)
+target_include_directories(test-prompt-cache PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR})

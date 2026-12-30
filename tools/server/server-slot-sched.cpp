@@ -5,6 +5,7 @@
 #include "log.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -91,13 +92,32 @@ size_t server_prompt_cache::n_tokens() const {
     return res;
 }
 
+// Marconi FLOPs-per-byte utility constants (see BIB-048, BIB-018)
+static constexpr double MARCONI_QUAD_SCALE      = 131072.0;
+static constexpr double MARCONI_DECAY_HALF_LIFE = 16.0;
+
+double server_prompt_cache::marconi_work(size_t n_tokens) {
+    const double L = (double) n_tokens;
+    return L * (1.0 + L / MARCONI_QUAD_SCALE);
+}
+
+double server_prompt_cache::marconi_utility(size_t n_tokens, size_t n_bytes, uint32_t n_reuses, uint64_t age) {
+    const double work    = marconi_work(n_tokens);
+    const double freq    = 1.0 + std::log2(1.0 + (double) n_reuses);
+    const double recency = std::exp2(-(double) age / MARCONI_DECAY_HALF_LIFE);
+    return (work * freq * recency) / (double) std::max<size_t>(1, n_bytes);
+}
+
 server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & prompt, size_t state_size_tgt, size_t state_size_dft) {
+    ++access_epoch;
+
     // first check if the current state is contained fully in the cache
     for (auto it = states.begin(); it != states.end(); ++it) {
-        const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
+        const size_t cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (cur_lcp_len == (int) prompt.tokens.size()) {
-            SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
+        if (cur_lcp_len == (size_t) prompt.tokens.size()) {
+            it->last_access_epoch = access_epoch;
+            SRV_TRC("%s", " - prompt is already in the cache, refreshing access epoch\n");
             return nullptr;
         }
     }
@@ -117,33 +137,86 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         return nullptr;
     }
 
-    // remove any cached prompts that are fully contained in the current prompt
-    for (auto it = states.begin(); it != states.end();) {
-        const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
+    // collect any cached prompts that are fully contained in the current prompt (defer erase until admission succeeds)
+    using state_iter = std::list<server_prompt_cache_state>::iterator;
+    std::vector<state_iter> obsolete_iters;
+    size_t obsolete_size = 0;
+    uint32_t eff_reuses = prompt.n_reuses;
 
-        if (len == (int) it->prompt.tokens.size()) {
-            SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
+    for (auto it = states.begin(); it != states.end(); ++it) {
+        const size_t len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-            it = states.erase(it);
-        } else {
-            ++it;
+        if (len == (size_t) it->prompt.tokens.size()) {
+            obsolete_iters.push_back(it);
+            obsolete_size += it->size();
+            eff_reuses = std::max(eff_reuses, it->prompt.n_reuses);
         }
     }
 
+    // Marconi admission and victim selection (atomic: rejected admission leaves existing entries untouched)
+    std::vector<state_iter> victim_iters;
     if (limit_size > 0) {
-        // make room before allocating the new vectors to avoid breaching the limit
-        while (!states.empty() && size() + state_size_new > limit_size) {
-            SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
-                    states.front().size() / (1024.0 * 1024.0));
+        const size_t cur_size = size();
+        const size_t size_after_obsolete = cur_size >= obsolete_size ? cur_size - obsolete_size : 0;
+        if (size_after_obsolete + state_size_new > limit_size) {
+            const size_t needed = size_after_obsolete + state_size_new - limit_size;
+            const double u_new = marconi_utility(prompt.n_tokens(), state_size_new, eff_reuses, 0);
 
-            pop_oldest();
+            struct victim_candidate {
+                state_iter it;
+                size_t     bytes;
+                double     utility;
+                uint64_t   last_access_epoch;
+            };
+
+            std::vector<victim_candidate> candidates;
+            candidates.reserve(states.size());
+            for (auto it = states.begin(); it != states.end(); ++it) {
+                const bool is_obsolete = std::find(obsolete_iters.begin(), obsolete_iters.end(), it) != obsolete_iters.end();
+                if (is_obsolete) {
+                    continue;
+                }
+                const uint64_t age = access_epoch >= it->last_access_epoch ? access_epoch - it->last_access_epoch : 0;
+                const size_t entry_bytes = it->size();
+                candidates.push_back({
+                    it,
+                    entry_bytes,
+                    marconi_utility(it->prompt.n_tokens(), entry_bytes, it->prompt.n_reuses, age),
+                    it->last_access_epoch,
+                });
+            }
+
+            std::sort(candidates.begin(), candidates.end(), [](const victim_candidate & a, const victim_candidate & b) {
+                if (a.utility != b.utility) {
+                    return a.utility < b.utility;
+                }
+                return a.last_access_epoch < b.last_access_epoch;
+            });
+
+            size_t victim_bytes = 0;
+            double victim_weighted_u = 0.0;
+            for (const auto & c : candidates) {
+                victim_iters.push_back(c.it);
+                victim_bytes += c.bytes;
+                victim_weighted_u += c.utility * (double) c.bytes;
+                if (victim_bytes >= needed) {
+                    break;
+                }
+            }
+
+            const double victim_utility_density = victim_weighted_u / (double) std::max<size_t>(1, victim_bytes);
+            if (u_new < victim_utility_density) {
+                SRV_TRC(" - marconi admission rejected (tokens=%d, size=%.3f MiB, reuses=%u, u=%.6g < victim_u=%.6g)\n",
+                        prompt.n_tokens(), state_size_new / (1024.0 * 1024.0), eff_reuses, u_new, victim_utility_density);
+                return nullptr;
+            }
         }
     }
 
     common_state_data state_data_tgt;
     common_state_data state_data_dft;
 
-    // check if we can allocate enough memory for the new state
+    // allocate before erasing so an OOM failure preserves the cache
     try {
         state_data_tgt.resize(state_size_tgt);
         state_data_dft.resize(state_size_dft);
@@ -159,19 +232,59 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         return nullptr;
     }
 
+    for (auto it : obsolete_iters) {
+        SRV_TRC(" - removing obsolete cached prompt with length %d (reuses=%u)\n",
+                it->prompt.n_tokens(), it->prompt.n_reuses);
+        states.erase(it);
+    }
+
+    for (auto it : victim_iters) {
+        const uint64_t age = access_epoch >= it->last_access_epoch ? access_epoch - it->last_access_epoch : 0;
+        const double u = marconi_utility(it->prompt.n_tokens(), it->size(), it->prompt.n_reuses, age);
+        SRV_WRN(" - making room for prompt cache entry, evicting marconi victim (tokens = %d, size = %.3f MiB, reuses = %u, u = %.6g)\n",
+                it->prompt.n_tokens(), it->size() / (1024.0 * 1024.0), it->prompt.n_reuses, u);
+        states.erase(it);
+    }
+
+    server_prompt cloned = prompt.clone();
+    cloned.n_reuses = eff_reuses;
+
     states.push_back({
-        /*.prompt =*/ prompt.clone(),
-        /*.data   =*/ {
+        /*.prompt            =*/ std::move(cloned),
+        /*.data              =*/ {
             /*.main =*/ std::move(state_data_tgt),
             /*.drft =*/ std::move(state_data_dft),
         },
+        /*.last_access_epoch =*/ access_epoch,
     });
 
     return &states.back();
 }
 
-void server_prompt_cache::pop_oldest() {
-    states.pop_front();
+std::list<server_prompt_cache_state>::iterator server_prompt_cache::select_victim() {
+    auto it_victim = states.end();
+    double u_victim = 0.0;
+    uint64_t epoch_victim = 0;
+
+    for (auto it = states.begin(); it != states.end(); ++it) {
+        const uint64_t age = access_epoch >= it->last_access_epoch ? access_epoch - it->last_access_epoch : 0;
+        const double u = marconi_utility(it->prompt.n_tokens(), it->size(), it->prompt.n_reuses, age);
+
+        if (it_victim == states.end() || u < u_victim || (u == u_victim && it->last_access_epoch < epoch_victim)) {
+            it_victim = it;
+            u_victim = u;
+            epoch_victim = it->last_access_epoch;
+        }
+    }
+
+    return it_victim;
+}
+
+void server_prompt_cache::pop_victim() {
+    auto it = select_victim();
+    if (it != states.end()) {
+        states.erase(it);
+    }
 }
 
 std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp, float & f_keep_best) const {
@@ -268,11 +381,15 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
             SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_FULL_RESTORE__\n");
         }
 
+        ++access_epoch;
+        it_best->prompt.n_reuses += 1;
+
         prompt = std::move(it_best->prompt);
 
         states.erase(it_best);
 
-        SRV_TRC("slot %d: prompt cache restore took %.2f ms\n", id_slot, (ggml_time_us() - t_start) / 1000.0);
+        SRV_TRC("slot %d: prompt cache restore took %.2f ms (reuses=%u)\n",
+                id_slot, (ggml_time_us() - t_start) / 1000.0, prompt.n_reuses);
     }
 
     return true;
@@ -281,9 +398,13 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 void server_prompt_cache::update() {
     if (limit_size > 0) {
         while (!states.empty() && size() > limit_size) {
-            SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
+            auto it_victim = select_victim();
+            const uint64_t age = access_epoch >= it_victim->last_access_epoch ? access_epoch - it_victim->last_access_epoch : 0;
+            const double u = marconi_utility(it_victim->prompt.n_tokens(), it_victim->size(), it_victim->prompt.n_reuses, age);
+            SRV_WRN(" - cache size limit reached, evicting marconi victim (tokens = %d, size = %.3f MiB, reuses = %u, u = %.6g)\n",
+                    it_victim->prompt.n_tokens(), it_victim->size() / (1024.0 * 1024.0), it_victim->prompt.n_reuses, u);
 
-            pop_oldest();
+            states.erase(it_victim);
         }
     }
 
@@ -295,10 +416,13 @@ void server_prompt_cache::update() {
 
     if (limit_tokens > 0) {
         while (!states.empty() && n_tokens() > limit_tokens_cur) {
-            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, removing oldest entry (size = %.3f MiB)\n",
-                    limit_tokens, limit_tokens_cur, states.front().size() / (1024.0 * 1024.0));
+            auto it_victim = select_victim();
+            const uint64_t age = access_epoch >= it_victim->last_access_epoch ? access_epoch - it_victim->last_access_epoch : 0;
+            const double u = marconi_utility(it_victim->prompt.n_tokens(), it_victim->size(), it_victim->prompt.n_reuses, age);
+            SRV_WRN(" - cache token limit (%zu, est: %zu) reached, evicting marconi victim (tokens = %d, size = %.3f MiB, reuses = %u, u = %.6g)\n",
+                    limit_tokens, limit_tokens_cur, it_victim->prompt.n_tokens(), it_victim->size() / (1024.0 * 1024.0), it_victim->prompt.n_reuses, u);
 
-            pop_oldest();
+            states.erase(it_victim);
         }
     }
 
@@ -306,8 +430,11 @@ void server_prompt_cache::update() {
             states.size(), size() / (1024.0 * 1024.0), limit_size / (1024.0 * 1024.0), limit_tokens, limit_tokens_cur);
 
     for (const auto & state : states) {
-        SRV_TRC("   - prompt %p: %7d tokens, checkpoints: %2zu, %9.3f MiB\n",
-                (const void *)&state, state.prompt.n_tokens(), state.prompt.checkpoints.size(), state.size() / (1024.0 * 1024.0));
+        const uint64_t age = access_epoch >= state.last_access_epoch ? access_epoch - state.last_access_epoch : 0;
+        const double u = marconi_utility(state.prompt.n_tokens(), state.size(), state.prompt.n_reuses, age);
+        SRV_TRC("   - prompt %p: %7d tokens, checkpoints: %2zu, reuses: %u, u: %.6g, %9.3f MiB\n",
+                (const void *)&state, state.prompt.n_tokens(), state.prompt.checkpoints.size(),
+                state.prompt.n_reuses, u, state.size() / (1024.0 * 1024.0));
     }
 }
 

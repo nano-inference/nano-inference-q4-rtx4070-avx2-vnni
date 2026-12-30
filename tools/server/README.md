@@ -61,7 +61,7 @@ Binary path: `./build/bin/nano-server`.
 | `--moe-cache-mib N` | `NANO_ARG_MOE_CACHE_MIB` | Dedicated GPU MoE cache size in MiB (default: `0`). |
 | `--moe-cache-cpu-share F` | `NANO_ARG_MOE_CACHE_CPU_SHARE` | Fraction (`0.0`-`1.0`) of misses not uploaded once cache is full (default: `0.00`; target: `0.7`). |
 | `--cache-prompt` / `--no-cache-prompt` | `NANO_ARG_CACHE_PROMPT` | Prompt prefix caching (default: enabled). |
-| `-cram, --cache-ram N` | `NANO_ARG_CACHE_RAM` | Host prompt-cache limit in MiB (default: `8192`, `0` disable, `-1` unlimited). |
+| `-cram, --cache-ram N` | `NANO_ARG_CACHE_RAM` | Host prompt-cache limit in MiB with Marconi FLOPs-per-byte eviction and atomic admission (default: `8192`, `0` disable, `-1` unlimited). |
 | `-ctxcp, --ctx-checkpoints N` | `NANO_ARG_CTX_CHECKPOINTS` | Max context checkpoints per slot (default: `32`). |
 
 ### Speculative Decoding (DFlash2)

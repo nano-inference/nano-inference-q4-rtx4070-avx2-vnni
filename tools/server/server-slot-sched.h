@@ -30,11 +30,15 @@ struct server_prompt {
     int32_t n_system = -1;
     int32_t last_user_pos = -1;
 
+    // proven prompt-cache reuse count carried across load() -> active slot -> alloc()
+    uint32_t n_reuses = 0;
+
     void clear() {
         tokens.clear();
         checkpoints.clear();
         n_system = -1;
         last_user_pos = -1;
+        n_reuses = 0;
     }
 
     int n_tokens() const {
@@ -47,6 +51,7 @@ struct server_prompt {
             checkpoints,
             n_system,
             last_user_pos,
+            n_reuses,
         };
     }
 
@@ -73,6 +78,9 @@ struct server_prompt_cache_state {
     server_prompt prompt;
     server_prompt_data data;
 
+    // monotonic logical clock stamp when inserted or refreshed
+    uint64_t last_access_epoch = 0;
+
     size_t size() const {
         size_t res = data.size();
 
@@ -98,6 +106,13 @@ struct server_prompt_cache {
     // in tokens, 0 = no limit
     size_t limit_tokens = 0;
 
+    // monotonic logical clock incremented on alloc() and successful load()
+    uint64_t access_epoch = 0;
+
+    // Marconi FLOPs-per-byte utility helpers (see BIB-048, BIB-018)
+    static double marconi_work(size_t n_tokens);
+    static double marconi_utility(size_t n_tokens, size_t n_bytes, uint32_t n_reuses, uint64_t age);
+
     size_t size() const;
 
     size_t n_tokens() const;
@@ -117,7 +132,8 @@ struct server_prompt_cache {
     void update();
 
 private:
-    void pop_oldest();
+    std::list<server_prompt_cache_state>::iterator select_victim();
+    void pop_victim();
 };
 
 // what the scheduler needs to know about a slot
