@@ -34,6 +34,15 @@ typedef void (*to_fp16_rows_cuda_t)(const void * x, half * y,
 
 to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type);
 
+// Mark row 0 and all in-bounds row indices rows[0..n_rows) into a bitset of (ne01 + 31)/32 uint32_t words.
+void ggml_cuda_q8_0_mark_rows(
+    const int32_t * rows, int64_t n_rows, uint32_t * row_bits, int64_t ne01, cudaStream_t stream);
+
+// Convert only Q8_0 rows marked in row_bits (0..ne01-1) to F16 in-place at row offset i01*ne00.
+void ggml_cuda_dequantize_q8_0_f16_bitset(
+    const void * x, half * y, int64_t ne00, int64_t ne01,
+    const uint32_t * row_bits, cudaStream_t stream);
+
 template<typename dst_t, typename src_t>
 __host__ __device__ inline dst_t ggml_cuda_cast(src_t x) {
     if constexpr (std::is_same_v<dst_t, src_t>) {

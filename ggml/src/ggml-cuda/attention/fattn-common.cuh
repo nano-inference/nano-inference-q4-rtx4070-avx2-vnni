@@ -808,6 +808,39 @@ void launch_fattn(
     const int32_t * rows   = kv_rows ? (const int32_t *) kv_rows->data : use_sparse ? KV_max.ptr : nullptr;
     const int64_t   n_rows = kv_rows ? ggml_nelements(kv_rows) : use_sparse ? int64_t(n_kv_max)*int64_t(n_lists) : 0;
 
+    {
+        ggml_cuda_pool_alloc<uint32_t> q8_row_bits(pool);
+        bool    q8_row_bits_ready = false;
+        int64_t q8_row_bits_ne01  = 0;
+
+        auto try_q8_bitset = [&](const ggml_tensor * T, const char * data, half * dst_f16, size_t nb1, size_t nb2, size_t bs, size_t ts) -> bool {
+        if (T->type != GGML_TYPE_Q8_0 || !rows || n_rows <= 0 || T->ne[1] <= 0) {
+            return false;
+        }
+        if (!(kv_rows || T->ne[3] == 1) || nb2 * bs != (size_t) T->ne[0] * ts || nb1 != (size_t) T->ne[2] * nb2) {
+            return false;
+        }
+        const int64_t ne00 = T->ne[0] * T->ne[2];
+        const int64_t ne01 = T->ne[1];
+        const int64_t nparts     = (ne00 + 2048 - 1) / 2048;
+        const int64_t nparts_all = (ne00 * ne01 + 2048 - 1) / 2048;
+        if (nparts > 65535 || (ne00 / QK8_0 * sizeof(block_q8_0)) % sizeof(int) != 0) {
+            return false;
+        }
+        if (!((n_rows + 1) * nparts >= nparts_all || n_rows > 4096)) {
+            return false;
+        }
+        if (!q8_row_bits_ready || q8_row_bits_ne01 != ne01) {
+            const size_t n_words = (size_t) ((ne01 + 31) / 32);
+            q8_row_bits.alloc(n_words);
+            ggml_cuda_q8_0_mark_rows(rows, n_rows, q8_row_bits.ptr, ne01, main_stream);
+            q8_row_bits_ready = true;
+            q8_row_bits_ne01  = ne01;
+        }
+        ggml_cuda_dequantize_q8_0_f16_bitset(data, dst_f16, ne00, ne01, q8_row_bits.ptr, main_stream);
+        return true;
+    };
+
     if (need_f16_K && K->type != GGML_TYPE_F16) {
         const size_t bs = ggml_blck_size(K->type);
         const size_t ts = ggml_type_size(K->type);
@@ -816,13 +849,15 @@ void launch_fattn(
         half * K_f16 = (half *) f16_extra.K;
         if (ggml_is_contiguously_allocated(K)) {
             // the row lists index one K/V stream: with several streams (separate slots) convert all of it
-            const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || K->ne[3] == 1) && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
-                ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
-            if (to_fp16_rows) {
-                to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1], rows, n_rows, main_stream);
-            } else {
-                to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
-                to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+            if (!try_q8_bitset(K, K_data, K_f16, nb11, nb12, bs, ts)) {
+                const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || K->ne[3] == 1) && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
+                    ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
+                if (to_fp16_rows) {
+                    to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1], rows, n_rows, main_stream);
+                } else {
+                    to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
+                    to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+                }
             }
 
             nb11 = nb11*bs*sizeof(half)/ts;
@@ -856,13 +891,15 @@ void launch_fattn(
             GGML_ASSERT(f16_extra.V != 0);
             half * V_f16 = (half *) f16_extra.V;
             if (ggml_is_contiguously_allocated(V)) {
-                const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || V->ne[3] == 1) && nb22*bs == V->ne[0]*ts && nb21 == V->ne[2]*nb22 ?
-                    ggml_get_to_fp16_rows_cuda(V->type) : nullptr;
-                if (to_fp16_rows) {
-                    to_fp16_rows(V_data, V_f16, V->ne[0]*V->ne[2], V->ne[1], rows, n_rows, main_stream);
-                } else {
-                    to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
-                    to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                if (!try_q8_bitset(V, V_data, V_f16, nb21, nb22, bs, ts)) {
+                    const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || V->ne[3] == 1) && nb22*bs == V->ne[0]*ts && nb21 == V->ne[2]*nb22 ?
+                        ggml_get_to_fp16_rows_cuda(V->type) : nullptr;
+                    if (to_fp16_rows) {
+                        to_fp16_rows(V_data, V_f16, V->ne[0]*V->ne[2], V->ne[1], rows, n_rows, main_stream);
+                    } else {
+                        to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
+                        to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                    }
                 }
                 V_data = (char *) V_f16;
 
@@ -883,6 +920,7 @@ void launch_fattn(
             }
             V_data = (char *) V_f16;
         }
+    }
     }
 
     GGML_ASSERT(nb11 % sizeof(T_K_stride) == 0);

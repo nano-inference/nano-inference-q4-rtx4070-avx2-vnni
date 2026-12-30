@@ -89,6 +89,91 @@ static __global__ void dequantize_block_q8_0_f16(const void * __restrict__ vx, h
     }
 }
 
+static __global__ void dequant_q8_0_mark_rows(
+        const int32_t * __restrict__ rows,
+        const int64_t   n_rows,
+        uint32_t      * __restrict__ bits,
+        const int64_t   ne01) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0 && ne01 > 0) {
+        atomicOr(bits, 1u);
+    }
+    if (i >= n_rows) {
+        return;
+    }
+    const int32_t r = rows[i];
+    if (r >= 0 && r < ne01) {
+        const uint32_t bit = 1u << (r & 31);
+        uint32_t * p = bits + (r >> 5);
+        if (!(*p & bit)) {
+            atomicOr(p, bit);
+        }
+    }
+}
+
+template <bool need_check>
+static __global__ void dequantize_block_q8_0_f16_bitset(
+        const void     * __restrict__ vx,
+        half           * __restrict__ y,
+        const int64_t    k,
+        const int64_t    ne01,
+        const uint32_t * __restrict__ bits) {
+    constexpr int nint = CUDA_Q8_0_NE_ALIGN / sizeof(int) + WARP_SIZE;
+
+    const int64_t base_row = (int64_t) blockIdx.x * 16;
+    const int64_t word_idx = (int64_t) blockIdx.x >> 1;
+    const int     shift    = (blockIdx.x & 1) << 4;
+    uint32_t mask = (bits[word_idx] >> shift) & 0xFFFFu;
+    if (mask == 0) {
+        return;
+    }
+
+    const int64_t ipart = blockIdx.y;
+    const int64_t i0    = CUDA_Q8_0_NE_ALIGN * ipart;
+
+    __shared__ int vals[nint];
+
+    while (mask != 0) {
+        const int bit = __ffs((int) mask) - 1;
+        mask &= mask - 1u;
+        const int64_t i01 = base_row + bit;
+        if (i01 >= ne01) {
+            break;
+        }
+
+        const int * x0 = ((const int *) vx) + i01 * (k / QK8_0) * sizeof(block_q8_0) / sizeof(int) + ipart * nint;
+        half2 * y2 = (half2 *) (y + i01 * k + i0);
+
+#pragma unroll
+        for (int ix0 = 0; ix0 < nint; ix0 += WARP_SIZE) {
+            if (need_check && i0 * sizeof(block_q8_0) / QK8_0 + sizeof(int) * (ix0 + threadIdx.x) >= k * sizeof(block_q8_0) / QK8_0) {
+                break;
+            }
+            const int ix = ix0 + threadIdx.x;
+            vals[ix] = x0[ix];
+        }
+
+        __syncthreads();
+
+#pragma unroll
+        for (int iy = 0; iy < CUDA_Q8_0_NE_ALIGN; iy += 2 * WARP_SIZE) {
+            if (need_check && i0 + iy + 2 * threadIdx.x >= k) {
+                break;
+            }
+
+            const half * b0 = ((const half *) vals) + (sizeof(block_q8_0) / sizeof(half)) * ((iy + 2 * threadIdx.x) / QK8_0);
+            const half   d  = *b0;
+            struct alignas(2) i8x2 { int8_t x, y; };
+            i8x2 qs;
+            ggml_cuda_memcpy_1<2>(&qs, (const int8_t *) (b0 + 1) + 2 * (threadIdx.x % (QK8_0 / 2)));
+
+            y2[iy / 2 + threadIdx.x] = __hmul2(make_half2(qs.x, qs.y), __half2half2(d));
+        }
+
+        __syncthreads();
+    }
+}
+
 template<typename dst_t>
 static __global__ void dequantize_block_q4_K(const void * __restrict__ vx, dst_t * __restrict__ yy) {
     const int64_t i = blockIdx.x;
@@ -303,6 +388,33 @@ to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type) {
         return dequantize_block_q8_0_f16_rows_cuda;
     }
     return nullptr;
+}
+
+void ggml_cuda_q8_0_mark_rows(
+        const int32_t * rows, int64_t n_rows, uint32_t * row_bits, int64_t ne01, cudaStream_t stream) {
+    if (ne01 <= 0) {
+        return;
+    }
+    const int64_t n_words = (ne01 + 31) / 32;
+    CUDA_CHECK(cudaMemsetAsync(row_bits, 0, (size_t) n_words * sizeof(uint32_t), stream));
+    const int64_t n_blocks = std::max<int64_t>(1, (n_rows + 255) / 256);
+    dequant_q8_0_mark_rows<<<(unsigned int) n_blocks, 256, 0, stream>>>(rows, n_rows, row_bits, ne01);
+}
+
+void ggml_cuda_dequantize_q8_0_f16_bitset(
+        const void * x, half * y, int64_t ne00, int64_t ne01,
+        const uint32_t * row_bits, cudaStream_t stream) {
+    if (ne00 <= 0 || ne01 <= 0) {
+        return;
+    }
+    const int64_t nparts      = (ne00 + CUDA_Q8_0_NE_ALIGN - 1) / CUDA_Q8_0_NE_ALIGN;
+    const int64_t n_halfwords = (ne01 + 15) / 16;
+    const dim3 num_blocks((unsigned int) n_halfwords, (unsigned int) nparts, 1);
+    if (ne00 % CUDA_Q8_0_NE_ALIGN == 0) {
+        dequantize_block_q8_0_f16_bitset<false><<<num_blocks, WARP_SIZE, 0, stream>>>(x, y, ne00, ne01, row_bits);
+    } else {
+        dequantize_block_q8_0_f16_bitset<true><<<num_blocks, WARP_SIZE, 0, stream>>>(x, y, ne00, ne01, row_bits);
+    }
 }
 
 to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type) {

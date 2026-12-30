@@ -63,3 +63,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-056](defects/DEF-056.md) | 2026-12-29 | ggml-cuda / nano-mmap, fix non-coherent ld.global.nc and pipelined multi-ubatch slot race in async PLE (DEF-052) and final 200+ tok/s verification | FIXED |
 | [DEF-057](defects/DEF-057.md) | 2026-12-29 | repo-wide refactor, dead-code elimination (-383k LOC, 73->34 MiB), monolith decomposition, 0-warning audit, and 190k zero-regression verification | FIXED |
 | [DEF-058](defects/DEF-058.md) | 2026-12-30 | deep dead-code elimination (-44k LOC, 33.9->30.5 MiB), layer DAG decoupling, single-implementation collapse, 0-warning audit, and 190k zero-regression verification | FIXED |
+| [DEF-059](defects/DEF-059.md) | 2026-12-30 | sparse `Q8_0` KV bitset row deduplication in FlashAttention prefill (`15.5x` faster dequant `7.67 s -> 0.49 s`, `-11.33%` 22.9k TTFT, `0` extra VRAM, `4/4` + `8/8` exact SHA parity) | FIXED |
