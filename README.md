@@ -7,6 +7,7 @@ Nano Inference removes multi-vendor backends, unused model families, multimodal 
 | Dimension (at `-c 204800`, 190k active context) | Steady-State Profile |
 |---|---|
 | Decode throughput (real `--tools`, `8`-token block) | `~206 tok/s` overall (`~141` prose, `~215` tool calls, `~265` math, `~271` code; `~17.8 ms/round`) |
+| Prefill throughput (3-stream pipelined, `DEF-074`) | `1,374 tok/s` on 22.9k prompts at `-b 2048 -ub 2048 --moe-cache-mib 6880` (`3.24x` speedup vs `424 tok/s` baseline; `69.4%` GPU compute hidden behind PCIe H2D, `-99.4%` legacy D2D, `+0.00 MiB` buffer bloat) |
 | Official drafter A/B (`-c 204800`, greedy 4-workload) | `DFlash v9 Q4_K`: `177.6 tok/s` (`1.69x` vs `no-draft` `105.4`, `+6.8%` vs base `Q4_K_M` `166.3`, `+12.7%` vs base `Q8_0` `157.6`; `11,647 MiB` peak VRAM, saving `116 MiB` vs optional `v9 Q8_0` at `182.1 tok/s` / `11,763 MiB`) |
 | 12 GiB VRAM layout (`11,924 MiB` usable) | `~8,083 MiB` effective MoE cache (`7,530 MiB` dedicated + `~553 MiB` borrowed during decode), `362 MiB` KV window, `77 MiB` `F32` GDN state, peak `~11.5-11.8 GiB` |
 | Host RAM & startup (`-lm dio -lzm off`) | `~24.2 GiB` `VmRSS`, `~1.2 GiB` `RssAnon` (`VmSwap = 0`), `~11.5 s` startup (`10.73 GiB` `IQ4_NL` PLE shard stays file-backed via `MAP_SHARED`) |
@@ -121,6 +122,7 @@ Operational notes:
 - Passing `-md` with a DFlash2 GGUF (official: `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `Hf_Dflash2_V9`) auto-selects `--spec-type draft-dflash2`, `--spec-draft-n-max 7`, `--spec-draft-p-path 0.4`, and `--spec-draft-vocab-limit 131072` (`FR-Spec` LM-head shortlist, `0` = full vocab) by default.
 - `-lm dio -lzm off` loads shard 1 (dense weights + `~20.4 GiB` pinned `CUDA_Host` MoE experts) via `O_DIRECT` while keeping the `10.73 GiB` `IQ4_NL` PLE shard `MAP_SHARED` file-backed for async `io_uring` fetches behind Layer 0.
 - `--moe-cache-mib 7530 --moe-cache-cpu-share 0.7` pairs `7,530 MiB` of dedicated VRAM cache with `~553 MiB` of borrowed prefill compute buffer during decode (`~8,083 MiB` total) and keeps CPU miss execution on 6 P-cores (`-t 6`).
+- For long-prompt / heavy-prefill workloads, `-b 2048 -ub 2048 --moe-cache-mib 6880` unlocks `~1,374 tok/s` (`3.24x`) prefill throughput via inline `layer_inp_dev` scatter, side-stream batched D2D, and zero-bloat 3-stream HtoD/compute pipelining (`DEF-074`) while staying within the 12 GiB VRAM ceiling (lower to `--moe-cache-mib 6820` for extra headroom near 200k context).
 - Default listen address is `http://127.0.0.1:9931`; pass `--host` / `--port` / `--api-key` to configure exposure.
 
 ### 3. Verify Build and Kernels
@@ -138,7 +140,7 @@ ctest --test-dir build --output-on-failure
 
 - [Technical Architecture, Execution Flows, and Failure Modes](docs/ARCHITECTURE_FLOWS.md) -- Layered DAG, decode round overlap, hybrid MoE pipeline, 3-tier 200k memory layout, DFlash2 sequence, hot-path kernel budget, and integrated invariants/hazards.
 - [Bibliography and Scientific Context](docs/BIBLIOGRAPHY.md) -- Present-only scientific models, hardware ceilings, active subsystem context map, and open research directions.
-- [Defect and Constraint Ledger](docs/DEFECTS.md) -- Active fixed defects, silicon ceilings, and disproved optimization hypotheses (`43` entries: `29` `FIXED`, `14` `WONTFIX`).
+- [Defect and Constraint Ledger](docs/DEFECTS.md) -- Active fixed defects, silicon ceilings, and disproved optimization hypotheses (`58` entries: `41` `FIXED`, `17` `WONTFIX`).
 - [MoE Weight Cache](docs/moe-cache.md) -- In-graph lookup, compute-buffer borrowing, prompt learning, direct I/O, flags, and environment variables.
 - [Speculative Decoding (DFlash2)](docs/speculative.md) -- Block-diffusion drafting, adaptive path truncation, CLI flags, stats, and pitfalls.
 - [Function Calling and Tool Use](docs/function-calling.md) -- `--jinja`, Qwen3-Coder/Qwen4 parser, grammar constraints, and request examples.
