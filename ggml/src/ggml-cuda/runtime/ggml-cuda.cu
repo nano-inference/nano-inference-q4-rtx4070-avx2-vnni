@@ -1346,18 +1346,18 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
     }
 }
 
-// number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
+// number of compute ops per CUDA graph chunk (views/no-ops excluded), 0 captures the whole ggml graph as one CUDA graph
 static int ggml_cuda_graph_chunk_size() {
     static const int chunk_size = [] {
         const char * env = getenv("GGML_CUDA_GRAPH_CHUNK_SIZE");
-        return env != nullptr ? atoi(env) : 512;
+        return env != nullptr ? atoi(env) : 2048;
     }();
     return chunk_size;
 }
 
-// a short first chunk lets the GPU start while the host launches the next chunks (0: the first chunk has chunk_size nodes too)
+// a short first chunk lets the GPU start while the host launches the next chunks (0: the first chunk has chunk_size ops too)
 static int ggml_cuda_graph_first_chunk_size(int chunk_size) {
-    static const int first_chunk = ggml_cuda_env_int("GGML_CUDA_GRAPH_FIRST_CHUNK_SIZE", 64);
+    static const int first_chunk = ggml_cuda_env_int("GGML_CUDA_GRAPH_FIRST_CHUNK_SIZE", 32);
     return first_chunk > 0 && first_chunk < chunk_size ? first_chunk : chunk_size;
 }
 
@@ -1409,7 +1409,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     ggml_cuda_graph * graph       = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
     const int         chunk_size  = ggml_cuda_graph_chunk_size();
     const int         first_chunk = ggml_cuda_graph_first_chunk_size(chunk_size);
-    int               chunk_end   = first_chunk;
+    int               chunk_ops   = 0;
+    int               chunk_limit = first_chunk;
     size_t            n_chunks    = 0;
 
     while (!graph_evaluated_or_captured) {
@@ -1433,24 +1434,25 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
-                // fused nodes are skipped together, so a cut never splits a fusion
-                // side ops stay open across a whole graph in some cases: some nodes later, the cut joins them
-                // a cut drops the q8_1 copies, so it waits until the down projection has read the GLU output
-                if (use_cuda_graph && chunk_size > 0 && i >= chunk_end && cuda_ctx->mmq_glu_pending == nullptr &&
-                        (!ggml_cuda_internal_async_open(*cuda_ctx) || (i >= chunk_end + 64 && ggml_cuda_internal_async_cut(*cuda_ctx)))) {
-                    cuda_ctx->q8_1_cache.invalidate_all();
-                    ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
-                    CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
-                    // the second chunk grows to 4x the first, to at least 256 nodes
-                    chunk_end = i + (n_chunks == 1 ? std::min(chunk_size, std::max(first_chunk * 4, 256)) : chunk_size);
-                }
-
                 if (ggml_cuda_is_view_or_noop(node)) {
                     continue;
                 }
 
                 if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
                     continue;
+                }
+
+                // count real compute ops so views/no-ops do not starve chunk 0; grow chunks geometrically (32, 96, 288, 864, 2048)
+                // fused nodes are skipped together, so a cut never splits a fusion
+                // side ops stay open across a whole graph in some cases: some ops later, the cut joins them
+                // a cut drops the q8_1 copies, so it waits until the down projection has read the GLU output
+                if (use_cuda_graph && chunk_size > 0 && chunk_ops >= chunk_limit && cuda_ctx->mmq_glu_pending == nullptr &&
+                        (!ggml_cuda_internal_async_open(*cuda_ctx) || (chunk_ops >= chunk_limit + 16 && ggml_cuda_internal_async_cut(*cuda_ctx)))) {
+                    cuda_ctx->q8_1_cache.invalidate_all();
+                    ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
+                    CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
+                    chunk_ops   = 0;
+                    chunk_limit = chunk_limit < chunk_size / 3 ? chunk_limit * 3 : chunk_size;
                 }
 
                 ggml_cuda_internal_async_join(*cuda_ctx, node);
@@ -1480,6 +1482,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                             nodes_to_skip + 1, ggml_op_name(node->op), node->name,
                             ggml_op_name(cgraph->nodes[last_fused]->op), cgraph->nodes[last_fused]->name);
 #endif
+                    chunk_ops++;
                     i += nodes_to_skip;
                     continue;
                 }
@@ -1507,6 +1510,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 GGML_ASSERT(ok);
                 cuda_ctx->q8_1_cache.on_nodes_written(&node, 1);
                 ggml_cuda_kv_nodes_written(*cuda_ctx, &node, 1);
+                chunk_ops++;
             }
 
             ggml_cuda_internal_async_join(*cuda_ctx, nullptr);

@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (48 active entries: 34 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (49 active entries: 35 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -69,3 +69,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-062](defects/DEF-062.md) | 2026-12-30 | ggml-cuda / nano-kv-cache, parallel multi-CTA `SIEVE`, overlapped `int4` K+V copy, `self_v_idxs` sharing, and deduplicated `kv_window_drop` (`kv_window* 67.804 -> 54.044 ms` `-20.29%`, `-4,299` launches, `copy -21.59%`, `assign -13.41%`, `drop -50.0%` calls, clean Suite A `+0.96%`, `18/18` parity; 1-CTA fusion rejected at `+49.1%`) | FIXED |
 | [DEF-063](defects/DEF-063.md) | 2026-12-30 | qwen4exp-gdn, in-place `spv` pending-value replay (`k_get_rows_float_vec` `spv 19.907 -> 0.150 ms`, `-12,780` launches, net `get_rows+gdn -11.347 ms` `-5.97%`, clean Suite A `+0.91%`, `4/4` workloads positive, `39/39` exact SHA-256 parity, `0` reallocs) | FIXED |
 | [DEF-064](defects/DEF-064.md) | 2026-12-30 | nano-mmap / qwen4exp-ple, fix `IORING_REGISTER_FILES` enum guard, add `IORING_REGISTER_BUFFERS`/`READ_FIXED`, inline CQ fast-reap, lock-free `wait_async`, and PLE `idx`/`ctx` scratch reuse (`5,494/5,494` inline reaps, Gap 1 `p50 -44.7%`, clean Suite A `+0.68%`, Suite B `+3.57%` [settled neutral vs `A2`], `LONG22K +1.87%` `CI95 [+1.57%, +2.10%]`, `18/18` parity; `COOP_TASKRUN` rejected) | FIXED |
+| [DEF-065](defects/DEF-065.md) | 2026-12-31 | ggml-cuda, compute-op geometric CUDA graph chunking (`32, 96, 288, 864, 2048` instead of raw-node `64, 256, 512`; target chunks `14-15 -> 5`, `ch0` gap `41.18 -> 1.70 us`, all-gap `131.62 -> 9.38 us`, `inst 267 -> 96`, Suite A `+0.59%`, Suite B `+1.85%`, `LONG22K +2.46%`, all `CI95 > 0`, VRAM `-20` to `-50 MiB`, `18/18` parity) | FIXED |
