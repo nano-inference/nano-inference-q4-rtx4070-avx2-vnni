@@ -68,7 +68,7 @@ void nano_moe_cache::impl::learn(ggml_backend_t backend, const ggml_tensor * w, 
 }
 
 // dst has the experts of w that the ubatch uses
-void nano_moe_cache::impl::store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+void nano_moe_cache::impl::store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool join_main) {
     if (learned.il < 0) {
         return;
     }
@@ -79,11 +79,31 @@ void nano_moe_cache::impl::store_learned(ggml_backend_t backend, const ggml_tens
     }
     ggml_tensor * bank = groups[layers[b->il].ig].banks[b->ip];
     const auto & fills = learned.fills;
-    for (size_t i = 0, n; i < fills.size(); i += n) {
-        for (n = 1; i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n; ) {
-            n++;
+    bool batched = false;
+    if (it_dev->d2d_store != nullptr && bank != nullptr && bank->data != nullptr && dst != nullptr && dst->data != nullptr && bank->nb[2] == dst->nb[2]) {
+        const size_t expert_size = bank->nb[2];
+        const uint8_t * dst_base  = static_cast<const uint8_t *>(dst->data);
+        uint8_t       * bank_base = static_cast<uint8_t *>(bank->data);
+        d2d_descs.clear();
+        for (size_t i = 0, n; i < fills.size(); i += n) {
+            for (n = 1; i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n; ) {
+                n++;
+            }
+            d2d_descs.push_back({ dst_base + (size_t) fills[i].expert * expert_size, bank_base + (size_t) fills[i].slot * expert_size, n * expert_size });
         }
-        copy_slots(backend, dst, fills[i].expert, bank, fills[i].slot, n);
+        if (!d2d_descs.empty() && d2d_descs.size() <= 512) {
+            batched = it_dev->d2d_store(backend, d2d_descs.data(), d2d_descs.size(), join_main);
+        } else if (d2d_descs.empty()) {
+            batched = true;
+        }
+    }
+    if (!batched) {
+        for (size_t i = 0, n; i < fills.size(); i += n) {
+            for (n = 1; i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n; ) {
+                n++;
+            }
+            copy_slots(backend, dst, fills[i].expert, bank, fills[i].slot, n);
+        }
     }
     learned.stored[b->ip] = true;
     if (std::find(learned.stored.begin(), learned.stored.end(), false) == learned.stored.end()) {
@@ -169,6 +189,124 @@ void nano_moe_cache::impl::flush_copies(ggml_backend_t backend, const ggml_tenso
         }
     }
     queued_copies.clear();
+}
+
+bool nano_moe_cache::impl::flush_copies_begin(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool use_prefetch_mark) {
+    if (queued_copies.empty()) {
+        return false;
+    }
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev == devices.end() || it_dev->d2d_join == nullptr) {
+        return false;
+    }
+    auto begin_fn = use_prefetch_mark ? it_dev->d2d_begin_marked : it_dev->d2d_begin;
+    if (begin_fn == nullptr) {
+        return false;
+    }
+    const binding * pb = find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+    if (pb == nullptr) {
+        return false;
+    }
+    ggml_tensor * bank = groups[layers[pb->il].ig].banks[pb->ip];
+    if (bank == nullptr || bank->data == nullptr || dst == nullptr || dst->data == nullptr || bank->nb[2] != dst->nb[2]) {
+        return false;
+    }
+    const size_t expert_size = bank->nb[2];
+    const uint8_t * bank_base = static_cast<const uint8_t *>(bank->data);
+    uint8_t       * dst_base  = static_cast<uint8_t *>(dst->data);
+    d2d_descs.clear();
+    d2d_descs.reserve(queued_copies.size());
+    size_t hits  = 0;
+    size_t bytes = 0;
+    for (const slot_copy & c : queued_copies) {
+        const size_t nbytes = (size_t) c.n * expert_size;
+        d2d_descs.push_back({ bank_base + (size_t) c.i_src * expert_size, dst_base + (size_t) c.i_dst * expert_size, nbytes });
+        hits  += c.n;
+        bytes += nbytes;
+    }
+    if (!begin_fn(backend, d2d_descs.data(), d2d_descs.size())) {
+        if (use_prefetch_mark) {
+            queued_copies.clear();
+        }
+        return false;
+    }
+    stats_copy.hits  += hits;
+    stats_copy.bytes += bytes;
+    queued_copies.clear();
+    return true;
+}
+
+void nano_moe_cache::impl::flush_copies_end(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool async_started) {
+    if (async_started) {
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        if (it_dev != devices.end() && it_dev->d2d_join != nullptr) {
+            it_dev->d2d_join(backend);
+        }
+        return;
+    }
+    flush_copies(backend, w, dst);
+}
+
+bool nano_moe_cache::impl::has_dio_reader(const ggml_tensor * w) const {
+    return reader && !pins.has(w);
+}
+
+bool nano_moe_cache::impl::prefetch_mark(ggml_backend_t backend) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev == devices.end() || it_dev->prefetch_mark == nullptr || it_dev->h2d_begin == nullptr || it_dev->h2d_copy == nullptr || it_dev->h2d_end == nullptr || it_dev->h2d_join == nullptr) {
+        return false;
+    }
+    return it_dev->prefetch_mark(backend);
+}
+
+bool nano_moe_cache::impl::h2d_begin(ggml_backend_t backend) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev == devices.end() || it_dev->h2d_begin == nullptr) {
+        return false;
+    }
+    return it_dev->h2d_begin(backend);
+}
+
+void nano_moe_cache::impl::h2d_copy(ggml_backend_t backend, ggml_tensor * dst, const void * src_host, size_t offset, size_t size) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev != devices.end() && it_dev->h2d_copy != nullptr) {
+        it_dev->h2d_copy(backend, dst, src_host, offset, size);
+    }
+}
+
+void nano_moe_cache::impl::h2d_end(ggml_backend_t backend) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev != devices.end() && it_dev->h2d_end != nullptr) {
+        it_dev->h2d_end(backend);
+    }
+}
+
+void nano_moe_cache::impl::h2d_join(ggml_backend_t backend) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev != devices.end() && it_dev->h2d_join != nullptr) {
+        it_dev->h2d_join(backend);
+    }
+}
+
+void nano_moe_cache::impl::d2d_store_join(ggml_backend_t backend) {
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev != devices.end() && it_dev->d2d_store_join != nullptr) {
+        it_dev->d2d_store_join(backend);
+    }
+}
+
+void nano_moe_cache::impl::join_all_async() {
+    for (const device & d : devices) {
+        if (d.h2d_join != nullptr) {
+            d.h2d_join(d.backend);
+        }
+        if (d.d2d_join != nullptr) {
+            d.d2d_join(d.backend);
+        }
+        if (d.d2d_store_join != nullptr) {
+            d.d2d_store_join(d.backend);
+        }
+    }
 }
 
 bool nano_moe_cache::impl::copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {

@@ -197,7 +197,11 @@ nano_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         if (tap_layer_inp && !cparams.embeddings_layer_inp_attn) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
             cb(res->t_layer_inp[il], "layer_inp", il);
-            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            if (cparams.embeddings_layer_inp_dev && layer_inp_dev != nullptr) {
+                build_layer_inp_dev_layer(il);
+            } else {
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            }
         }
 
         if (hparams.is_ple(il)) {
@@ -233,6 +237,7 @@ nano_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         if (tap_layer_inp && cparams.embeddings_layer_inp_attn) {
             res->t_layer_inp[il] = cur;
             cb(res->t_layer_inp[il], "layer_inp", il);
+            build_layer_inp_dev_layer(il);
         }
 
         ggml_build_forward_expand(gf, cur);

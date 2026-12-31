@@ -868,6 +868,7 @@ void nano_context::sched_new(const sched_params & params) {
     sched_dirty      = true;
 
     ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
+    ggml_backend_sched_set_prefetch_callback(sched.get(), sched_prefetch_experts, this);
     ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
 
     if (parent != nullptr) {
@@ -2102,6 +2103,7 @@ nano_context::decode_graph & nano_context::get_decode_graph(const llm_graph_para
         g.sched.reset(ggml_backend_sched_new_child(
                     sched.get(), backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, false, cparams.op_offload));
         ggml_backend_sched_set_copy_callback(g.sched.get(), sched_copy_experts, this);
+        ggml_backend_sched_set_prefetch_callback(g.sched.get(), sched_prefetch_experts, this);
         ggml_backend_sched_set_realloc_callback(g.sched.get(), sched_graph_realloc, this);
 
         it = decode_graphs.insert(decode_graphs.end(), std::move(g));
@@ -3378,6 +3380,186 @@ ggml_status nano_context::graph_compute(
     return status;
 }
 
+static bool split_aliases_dst(ggml_cgraph * graph, const ggml_tensor * dst) {
+    if (graph == nullptr || dst == nullptr || dst->data == nullptr) {
+        return true;
+    }
+    const uintptr_t dst_lo = (uintptr_t) dst->data;
+    const uintptr_t dst_hi = dst_lo + ggml_nbytes(dst);
+    for (int i = 1; i < ggml_graph_n_nodes(graph); ++i) {
+        const ggml_tensor * node = ggml_graph_node(graph, i);
+        if (node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
+                node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_PERMUTE || node->data == nullptr) {
+            continue;
+        }
+        const uintptr_t lo = (uintptr_t) node->data;
+        const uintptr_t hi = lo + ggml_nbytes(node);
+        if (lo < dst_hi && dst_lo < hi) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase phase, ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
+    auto * lctx = static_cast<nano_context *>(user_data);
+    auto & st = lctx->copy_experts;
+
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_MARK) {
+        return lctx->moe_cache && lctx->moe_cache->prefetch_mark(backend);
+    }
+
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_ABORT) {
+        if (lctx->moe_cache) {
+            lctx->moe_cache->join_all_async();
+        }
+        st.prefetched_all_experts = false;
+        st.prefetched_d2d         = false;
+        st.prefetched_h2d         = false;
+        st.prefetched_backend     = nullptr;
+        return true;
+    }
+
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_START) {
+        if (!lctx->moe_cache || ggml_backend_sched_get_n_copies(lctx->get_active_sched()) > 1 ||
+                lctx->moe_cache->has_dio_reader(src) ||
+                graph == nullptr || ggml_graph_n_nodes(graph) == 0) {
+            return false;
+        }
+        const ggml_tensor * node = ggml_graph_node(graph, 0);
+        if (node->op != GGML_OP_MUL_MAT_ID || node->src[0] != dst) {
+            return false;
+        }
+        const ggml_tensor * ids = node->src[2];
+        if (ggml_nelements(ids) == 0) {
+            return false;
+        }
+        const int64_t n_expert    = src->ne[2];
+        const size_t  expert_size = src->nb[2];
+        const bool same_ids    = (ids == st.ids && (int64_t) st.used.size() == n_expert);
+        const bool all_experts = (!same_ids && ids->ne[1] >= 256);
+        if (!same_ids && !all_experts) {
+            return false;
+        }
+
+        // Wait for any prior async store_learned on the previous layer/tensor before reading bank or mutating slot state
+        // (Note: d2d_stream FIFO orders prior store_learned ahead of d2d_begin_marked, and h2d_begin waits on d2d_store_slot.)
+        st.h2d_ranges.clear();
+        bool any_d2d = false;
+        for (int64_t first = 0; first < n_expert; ) {
+            if (!all_experts && !st.used[first]) {
+                first++;
+                continue;
+            }
+            int64_t last = first;
+            while (last + 1 < n_expert && (all_experts || st.used[last + 1])) {
+                last++;
+            }
+            int64_t next = first;
+            for (int64_t e = first; e <= last; ) {
+                const int64_t n = lctx->moe_cache->copy_experts(backend, src, dst, e, last);
+                if (n == 0) {
+                    e++;
+                    continue;
+                }
+                any_d2d = true;
+                if (next < e) {
+                    st.h2d_ranges.push_back({ (size_t) next * expert_size, (size_t) (e - next) * expert_size });
+                }
+                e   += n;
+                next = e;
+            }
+            const size_t offset  = (size_t) next * expert_size;
+            const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
+            const size_t size    = (size_t) (last + 1 - next) * expert_size + padding;
+            if (size > 0) {
+                st.h2d_ranges.push_back({ offset, size });
+            }
+            first = last + 1;
+        }
+
+        bool d2d_async = false;
+        if (any_d2d) {
+            d2d_async = lctx->moe_cache->flush_copies_begin_marked(backend, src, dst);
+            if (!d2d_async) {
+                return false;
+            }
+        }
+
+        bool h2d_async = false;
+        if (!st.h2d_ranges.empty()) {
+            if (!lctx->moe_cache->h2d_begin(backend)) {
+                if (d2d_async) {
+                    lctx->moe_cache->flush_copies_end(backend, src, dst, true);
+                }
+                return false;
+            }
+            for (const auto & r : st.h2d_ranges) {
+                lctx->moe_cache->h2d_copy(backend, dst, (const uint8_t *) src->data + r.offset, r.offset, r.size);
+            }
+            lctx->moe_cache->h2d_end(backend);
+            lctx->sched_dirty = true;
+            h2d_async = true;
+        }
+
+        st.prefetched_all_experts = all_experts;
+        st.prefetched_d2d         = d2d_async;
+        st.prefetched_h2d         = h2d_async;
+        st.prefetched_backend     = backend;
+        return true;
+    }
+
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_FINISH) {
+        const ggml_tensor * node = ggml_graph_node(graph, 0);
+        const ggml_tensor * ids  = node->src[2];
+        const int64_t n_expert   = src->ne[2];
+        const bool all_experts   = st.prefetched_all_experts;
+        const bool d2d_async     = st.prefetched_d2d;
+        const bool h2d_async     = st.prefetched_h2d;
+
+        if (all_experts) {
+            st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
+            lctx->sched_dirty = true;
+            ggml_backend_tensor_get_async(backend, ids, st.ids_data.data(), 0, ggml_nbytes(ids));
+            ggml_backend_synchronize(backend);
+
+            st.used.assign(n_expert, false);
+            st.selected.clear();
+            for (int64_t i1 = 0; i1 < ids->ne[1]; i1++) {
+                for (int64_t i0 = 0; i0 < ids->ne[0]; i0++) {
+                    const int32_t id = st.ids_data[i1*ids->nb[1]/sizeof(int32_t) + i0*ids->nb[0]/sizeof(int32_t)];
+                    GGML_ASSERT(id >= 0 && id < n_expert);
+                    st.used[id] = true;
+                    st.selected.push_back(id);
+                }
+            }
+            if (lctx->moe_cache) {
+                lctx->moe_cache->learn(backend, src, st.selected, (int32_t) ids->ne[0]);
+            }
+            st.ids = ids;
+        }
+
+        if (h2d_async) {
+            lctx->moe_cache->h2d_join(backend);
+        }
+        if (d2d_async) {
+            lctx->moe_cache->flush_copies_end(backend, src, dst, true);
+        }
+
+        st.prefetched_all_experts = false;
+        st.prefetched_d2d         = false;
+        st.prefetched_h2d         = false;
+        st.prefetched_backend     = nullptr;
+
+        if (lctx->moe_cache) {
+            lctx->moe_cache->store_learned(backend, src, dst, split_aliases_dst(graph, dst));
+        }
+        return true;
+    }
+
+    return false;
+}
+
 bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
     auto * lctx = static_cast<nano_context *>(user_data);
 
@@ -3433,7 +3615,8 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
         st.ids = ids;
     }
 
-    // group consecutive experts and copy them together
+    // group consecutive experts and classify cached (D2D) vs uncached (H2D) ranges
+    st.h2d_ranges.clear();
     for (int64_t first = 0; first < n_expert; ) {
         if (!st.used[first]) {
             first++;
@@ -3452,30 +3635,38 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
                 e++;
                 continue;
             }
-            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
-                lctx->sched_dirty = true;
-                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
+            if (next < e) {
+                st.h2d_ranges.push_back({ (size_t) next * expert_size, (size_t) (e - next) * expert_size });
             }
             e   += n;
             next = e;
         }
 
         // copy a bit extra to ensure there are no NaNs in the padding of the last expert, this is necessary for MMQ in the CUDA backend
-        const size_t offset  = next*expert_size;
+        const size_t offset  = (size_t) next * expert_size;
         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
-        const size_t size    = (last + 1 - next)*expert_size + padding;
-        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
-            lctx->sched_dirty = true;
-            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
+        const size_t size    = (size_t) (last + 1 - next) * expert_size + padding;
+        if (size > 0) {
+            st.h2d_ranges.push_back({ offset, size });
         }
 
         first = last + 1;
     }
 
+    // record the start event before queuing H2D so side-stream D2D overlaps with H2D on disjoint slots
+    const bool d2d_async = lctx->moe_cache && lctx->moe_cache->flush_copies_begin(backend, src, dst);
+
+    for (const auto & r : st.h2d_ranges) {
+        if (!(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, r.offset, r.size))) {
+            lctx->sched_dirty = true;
+            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + r.offset, r.offset, r.size);
+        }
+    }
+
     if (lctx->moe_cache) {
         lctx->moe_cache->flush_uploads(backend);
-        lctx->moe_cache->flush_copies(backend, src, dst);
-        lctx->moe_cache->store_learned(backend, src, dst);
+        lctx->moe_cache->flush_copies_end(backend, src, dst, d2d_async);
+        lctx->moe_cache->store_learned(backend, src, dst, split_aliases_dst(graph, dst));
     }
 
     return true;

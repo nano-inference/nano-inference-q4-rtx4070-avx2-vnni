@@ -257,6 +257,7 @@ private:
 
     // ggml_backend_sched copy callback, copies only the experts used by MUL_MAT_ID and updates the MoE cache
     static bool sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data);
+    static bool sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase phase, ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data);
 
     // ggml_backend_sched realloc callback, counts and traces the graph reallocations of this context
     static void sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data);
@@ -378,15 +379,30 @@ private:
 
     // state of sched_copy_experts, reset before each graph compute
     struct copy_experts_info {
-        const ggml_tensor *  ids = nullptr;
-        std::vector<int32_t> ids_data;
-        std::vector<bool>    used;
-        std::vector<int32_t> selected; // ids without gaps
+        struct h2d_range {
+            size_t offset;
+            size_t size;
+        };
+
+        const ggml_tensor *    ids = nullptr;
+        std::vector<int32_t>   ids_data;
+        std::vector<bool>      used;
+        std::vector<int32_t>   selected; // ids without gaps
+        std::vector<h2d_range> h2d_ranges;
+        bool                   prefetched_all_experts = false;
+        bool                   prefetched_d2d         = false;
+        bool                   prefetched_h2d         = false;
+        ggml_backend_t         prefetched_backend     = nullptr;
 
         void reset() {
             ids = nullptr;
             ids_data.clear();
             used.clear();
+            h2d_ranges.clear();
+            prefetched_all_experts = false;
+            prefetched_d2d         = false;
+            prefetched_h2d         = false;
+            prefetched_backend     = nullptr;
         }
     };
 

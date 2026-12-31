@@ -98,7 +98,7 @@ public:
     void learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used);
 
     // copy the chosen experts of w to the cache from dst, after their upload
-    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool join_main = true);
 
     // for large batches: queue the experts of w that are in the cache, starting at expert e and up to expert last, to copy into dst
     // returns the number of experts queued, 0 if expert e is not in the cache
@@ -106,6 +106,25 @@ public:
 
     // run the device-to-device copies queued by copy_experts, after all host uploads of w
     void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+
+    // start queued device-to-device copies asynchronously on a side stream before host uploads
+    bool flush_copies_begin(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+
+    // start queued device-to-device copies asynchronously on a side stream waiting on prefetch mark
+    bool flush_copies_begin_marked(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+
+    // wait for asynchronous device-to-device copies on the backend main stream, or fall back to flush_copies
+    void flush_copies_end(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool async_started);
+
+    // 3-stream async H2D prefetch helpers for overlapping host expert uploads with GPU compute
+    bool has_dio_reader(const ggml_tensor * w) const;
+    bool prefetch_mark(ggml_backend_t backend);
+    bool h2d_begin(ggml_backend_t backend);
+    void h2d_copy(ggml_backend_t backend, ggml_tensor * dst, const void * src_host, size_t offset, size_t size);
+    void h2d_end(ggml_backend_t backend);
+    void h2d_join(ggml_backend_t backend);
+    void d2d_store_join(ggml_backend_t backend);
+    void join_all_async();
 
     // for large batches: queue an upload of size bytes at offset of the host experts w to the copy dst of w with direct I/O
     // returns false if direct I/O is not used for w

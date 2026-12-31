@@ -2632,6 +2632,9 @@ void llm_graph_context::build_out_f32() const {
     }
 
     for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+        if (il < layer_inp_dev_written.size() && layer_inp_dev_written[il]) {
+            continue;
+        }
         if (cparams.embeddings_layer_inp[il] && res->t_layer_inp[il] != nullptr) {
             res->t_layer_inp[il] = to_f32(res->t_layer_inp[il]);
             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
@@ -2653,15 +2656,52 @@ void llm_graph_context::build_logits() const {
     }
 }
 
+void llm_graph_context::build_layer_inp_dev_layer(int il) const {
+    if (!cparams.embeddings_layer_inp_dev || layer_inp_dev == nullptr) {
+        return;
+    }
+    if (il < 0 || (size_t) il >= cparams.embeddings_layer_inp.size() || !cparams.embeddings_layer_inp[il]) {
+        return;
+    }
+    if (layer_inp_dev_written.empty()) {
+        layer_inp_dev_written.assign(cparams.embeddings_layer_inp.size(), 0);
+    }
+    if (layer_inp_dev_written[il]) {
+        return;
+    }
+
+    int64_t col = 0;
+    for (int i = 0; i < il; ++i) {
+        if (cparams.embeddings_layer_inp[i]) {
+            col++;
+        }
+    }
+
+    if (layer_inp_dev_idxs == nullptr) {
+        auto inp = std::make_unique<llm_graph_input_batch_idxs>();
+        inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
+        ggml_set_input(inp->idxs);
+        layer_inp_dev_idxs = inp->idxs;
+        res->add_input(std::move(inp));
+    }
+
+    ggml_tensor * src = res->t_layer_inp[il];
+    GGML_ASSERT(src != nullptr && "layer input tensor is null");
+    GGML_ASSERT(src->ne[0] == n_embd);
+
+    if (src->type != GGML_TYPE_F32) {
+        src = ggml_cast(ctx0, src, GGML_TYPE_F32);
+    }
+
+    ggml_tensor * dst = ggml_view_2d(ctx0, layer_inp_dev, n_embd, layer_inp_dev->ne[1], layer_inp_dev->nb[1], col*n_embd*ggml_element_size(layer_inp_dev));
+    ggml_build_forward_expand(gf, ggml_set_rows(ctx0, dst, ggml_reshape_2d(ctx0, src, n_embd, n_tokens), layer_inp_dev_idxs));
+    layer_inp_dev_written[il] = 1;
+}
+
 void llm_graph_context::build_layer_inp_dev() const {
     if (!cparams.embeddings_layer_inp_dev || layer_inp_dev == nullptr) {
         return;
     }
-
-    auto inp = std::make_unique<llm_graph_input_batch_idxs>();
-
-    inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
-    ggml_set_input(inp->idxs);
 
     // row layout: [layer_0 | layer_1 | ...] in ascending layer id order
     int64_t col = 0;
@@ -2669,18 +2709,28 @@ void llm_graph_context::build_layer_inp_dev() const {
         if (!cparams.embeddings_layer_inp[il]) {
             continue;
         }
+        if (il < layer_inp_dev_written.size() && layer_inp_dev_written[il]) {
+            col++;
+            continue;
+        }
+
+        if (layer_inp_dev_idxs == nullptr) {
+            auto inp = std::make_unique<llm_graph_input_batch_idxs>();
+            inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
+            ggml_set_input(inp->idxs);
+            layer_inp_dev_idxs = inp->idxs;
+            res->add_input(std::move(inp));
+        }
 
         ggml_tensor * src = res->t_layer_inp[il];
         GGML_ASSERT(src != nullptr && "layer input tensor is null");
         GGML_ASSERT(src->ne[0] == n_embd);
 
         ggml_tensor * dst = ggml_view_2d(ctx0, layer_inp_dev, n_embd, layer_inp_dev->ne[1], layer_inp_dev->nb[1], col*n_embd*ggml_element_size(layer_inp_dev));
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, dst, ggml_reshape_2d(ctx0, src, n_embd, n_tokens), inp->idxs));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, dst, ggml_reshape_2d(ctx0, src, n_embd, n_tokens), layer_inp_dev_idxs));
         col++;
     }
     GGML_ASSERT(col*n_embd == layer_inp_dev->ne[0]);
-
-    res->add_input(std::move(inp));
 }
 
 void llm_graph_context::build_h_nextn_dev() const {

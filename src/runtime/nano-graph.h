@@ -704,6 +704,8 @@ struct llm_graph_context {
 
     ggml_tensor * layer_inp_dev;
     ggml_tensor * layer_inp_src;
+    mutable ggml_tensor * layer_inp_dev_idxs = nullptr;
+    mutable std::vector<uint8_t> layer_inp_dev_written;
     ggml_tensor * h_nextn_dev;
     ggml_tensor * h_nextn_src;
     const nano_weight_scales * w_scales;
@@ -1008,6 +1010,9 @@ struct llm_graph_context {
 
     // write enabled layer inputs into layer_inp_dev at their batch rows
     void build_layer_inp_dev() const;
+
+    // scatter a single enabled layer input into layer_inp_dev immediately when produced
+    void build_layer_inp_dev_layer(int il) const;
 
     // write the unmasked h_nextn rows into h_nextn_dev at their batch rows
     void build_h_nextn_dev() const;

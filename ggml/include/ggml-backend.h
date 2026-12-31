@@ -297,6 +297,21 @@ extern "C" {
     // `graph` is the compute graph of the split
     typedef bool (*ggml_backend_sched_copy_callback)(ggml_backend_t backend, const struct ggml_tensor * src, struct ggml_tensor * dst, struct ggml_cgraph * graph, void * user_data);
 
+    enum ggml_backend_sched_prefetch_phase {
+        GGML_BACKEND_SCHED_PREFETCH_MARK   = 0,
+        GGML_BACKEND_SCHED_PREFETCH_START  = 1,
+        GGML_BACKEND_SCHED_PREFETCH_FINISH = 2,
+        GGML_BACKEND_SCHED_PREFETCH_ABORT  = 3,
+    };
+
+    typedef bool (*ggml_backend_sched_prefetch_callback)(
+        enum ggml_backend_sched_prefetch_phase phase,
+        ggml_backend_t backend,
+        const struct ggml_tensor * src,
+        struct ggml_tensor * dst,
+        struct ggml_cgraph * graph,
+        void * user_data);
+
     // Callback when the buffers reserved for a graph are not sufficient and have to be reserved again
     // it happens on the graph allocation path and costs a synchronization of the backends
     // `sched` is the scheduler
@@ -354,6 +369,9 @@ extern "C" {
 
     // Set a callback to be called when the inputs weights of a split are being copied
     GGML_API void                 ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched, ggml_backend_sched_copy_callback callback, void * user_data);
+
+    // Set a callback to prefetch the hoisted host weight input of the next split while the current split runs
+    GGML_API void                 ggml_backend_sched_set_prefetch_callback(ggml_backend_sched_t sched, ggml_backend_sched_prefetch_callback callback, void * user_data);
 
     // Set a callback to be called when the compute buffers of a graph are being reallocated
     GGML_API void                 ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_backend_sched_realloc_callback callback, void * user_data);

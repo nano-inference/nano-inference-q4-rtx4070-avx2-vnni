@@ -17,12 +17,38 @@ struct nano_moe_cache::impl {
         size_t n_bytes = 0;
     };
 
+    struct d2d_copy_desc {
+        const void * src;
+        void *       dst;
+        size_t       size;
+    };
+    using d2d_begin_t        = bool (*)(ggml_backend_t, const d2d_copy_desc *, size_t);
+    using d2d_begin_marked_t = bool (*)(ggml_backend_t, const d2d_copy_desc *, size_t);
+    using d2d_join_t         = void (*)(ggml_backend_t);
+    using d2d_store_t        = bool (*)(ggml_backend_t, const d2d_copy_desc *, size_t, bool);
+    using d2d_store_join_t   = void (*)(ggml_backend_t);
+    using prefetch_mark_t    = bool (*)(ggml_backend_t);
+    using h2d_begin_t        = bool (*)(ggml_backend_t);
+    using h2d_copy_t         = void (*)(ggml_backend_t, ggml_tensor *, const void *, size_t, size_t);
+    using h2d_end_t          = void (*)(ggml_backend_t);
+    using h2d_join_t         = void (*)(ggml_backend_t);
+
     // a GPU with its own budget and banks, it caches the layers assigned to it
     struct device {
         ggml_backend_t backend;
         ggml_backend_buffer_type_t buft;
         size_t host_bytes = 0; // host experts of the layers it caches
         double split = 0.0;    // share of the budget
+        d2d_begin_t        d2d_begin        = nullptr;
+        d2d_begin_marked_t d2d_begin_marked = nullptr;
+        d2d_join_t         d2d_join         = nullptr;
+        d2d_store_t        d2d_store        = nullptr;
+        d2d_store_join_t   d2d_store_join   = nullptr;
+        prefetch_mark_t    prefetch_mark    = nullptr;
+        h2d_begin_t        h2d_begin        = nullptr;
+        h2d_copy_t         h2d_copy         = nullptr;
+        h2d_end_t          h2d_end          = nullptr;
+        h2d_join_t         h2d_join         = nullptr;
 
         // banks and their views
         ggml_context_ptr ctx;
@@ -410,6 +436,7 @@ struct nano_moe_cache::impl {
         int64_t n;
     };
     std::vector<slot_copy> queued_copies;
+    std::vector<d2d_copy_desc> d2d_descs;
 
     impl(const nano_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends,
          const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
@@ -423,11 +450,21 @@ struct nano_moe_cache::impl {
     void write_trace_header(double split_sum);
     void write_trace(int32_t il, int32_t n_used);
     void learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used);
-    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool join_main = true);
     void drop_learned();
     size_t copy_slots(ggml_backend_t backend, ggml_tensor * src, int64_t i_src, ggml_tensor * dst, int64_t i_dst, int64_t n);
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
     void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+    bool flush_copies_begin(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool use_prefetch_mark = false);
+    void flush_copies_end(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool async_started);
+    bool has_dio_reader(const ggml_tensor * w) const;
+    bool prefetch_mark(ggml_backend_t backend);
+    bool h2d_begin(ggml_backend_t backend);
+    void h2d_copy(ggml_backend_t backend, ggml_tensor * dst, const void * src_host, size_t offset, size_t size);
+    void h2d_end(ggml_backend_t backend);
+    void h2d_join(ggml_backend_t backend);
+    void d2d_store_join(ggml_backend_t backend);
+    void join_all_async();
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
     void read_upload(const ggml_tensor * w, size_t w_offs, ggml_tensor * dst, size_t offs, size_t size);
 

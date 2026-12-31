@@ -10,6 +10,18 @@ nano_moe_cache::impl::impl(const nano_model & model, bool no_alloc, const std::v
             auto & d = devices.emplace_back();
             d.backend = backends[i];
             d.buft    = bufts[i];
+            if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backends[i]))) {
+                d.d2d_begin        = (d2d_begin_t)        ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_batch_copy_d2d_begin");
+                d.d2d_begin_marked = (d2d_begin_marked_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_batch_copy_d2d_begin_marked");
+                d.d2d_join         = (d2d_join_t)         ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_batch_copy_d2d_join");
+                d.d2d_store        = (d2d_store_t)        ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_batch_copy_d2d_store");
+                d.d2d_store_join   = (d2d_store_join_t)   ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_d2d_store_join");
+                d.prefetch_mark    = (prefetch_mark_t)    ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_prefetch_mark");
+                d.h2d_begin        = (h2d_begin_t)        ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_h2d_begin");
+                d.h2d_copy         = (h2d_copy_t)         ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_h2d_copy");
+                d.h2d_end          = (h2d_end_t)          ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_h2d_end");
+                d.h2d_join         = (h2d_join_t)         ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_h2d_join");
+            }
         }
     }
     if (devices.empty()) {
@@ -764,12 +776,56 @@ void nano_moe_cache::flush_copies(ggml_backend_t backend, const ggml_tensor * w,
     pimpl->flush_copies(backend, w, dst);
 }
 
+bool nano_moe_cache::flush_copies_begin(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+    return pimpl->flush_copies_begin(backend, w, dst, false);
+}
+
+bool nano_moe_cache::flush_copies_begin_marked(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+    return pimpl->flush_copies_begin(backend, w, dst, true);
+}
+
+void nano_moe_cache::flush_copies_end(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool async_started) {
+    pimpl->flush_copies_end(backend, w, dst, async_started);
+}
+
+bool nano_moe_cache::has_dio_reader(const ggml_tensor * w) const {
+    return pimpl->has_dio_reader(w);
+}
+
+bool nano_moe_cache::prefetch_mark(ggml_backend_t backend) {
+    return pimpl->prefetch_mark(backend);
+}
+
+bool nano_moe_cache::h2d_begin(ggml_backend_t backend) {
+    return pimpl->h2d_begin(backend);
+}
+
+void nano_moe_cache::h2d_copy(ggml_backend_t backend, ggml_tensor * dst, const void * src_host, size_t offset, size_t size) {
+    pimpl->h2d_copy(backend, dst, src_host, offset, size);
+}
+
+void nano_moe_cache::h2d_end(ggml_backend_t backend) {
+    pimpl->h2d_end(backend);
+}
+
+void nano_moe_cache::h2d_join(ggml_backend_t backend) {
+    pimpl->h2d_join(backend);
+}
+
+void nano_moe_cache::d2d_store_join(ggml_backend_t backend) {
+    pimpl->d2d_store_join(backend);
+}
+
+void nano_moe_cache::join_all_async() {
+    pimpl->join_all_async();
+}
+
 void nano_moe_cache::learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used) {
     pimpl->learn(backend, w, ids, n_used);
 }
 
-void nano_moe_cache::store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
-    pimpl->store_learned(backend, w, dst);
+void nano_moe_cache::store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool join_main) {
+    pimpl->store_learned(backend, w, dst, join_main);
 }
 
 bool nano_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {

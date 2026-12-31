@@ -491,6 +491,41 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         CUDA_CHECK(cudaFreeHost(staged_host_buf));
         staged_host_buf = nullptr;
     }
+    if (d2d_host_descs != nullptr || d2d_dev_descs != nullptr || d2d_start_event != nullptr || h2d_start_event != nullptr || h2d_done_event != nullptr) {
+        ggml_cuda_set_device(device);
+        if (streams[device][1] != nullptr) {
+            CUDA_CHECK(cudaStreamSynchronize(streams[device][1]));
+        }
+        if (streams[device][2] != nullptr) {
+            CUDA_CHECK(cudaStreamSynchronize(streams[device][2]));
+        }
+        if (h2d_start_event != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(h2d_start_event));
+            h2d_start_event = nullptr;
+        }
+        if (h2d_done_event != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(h2d_done_event));
+            h2d_done_event = nullptr;
+        }
+        if (d2d_start_event != nullptr) {
+            CUDA_CHECK(cudaEventDestroy(d2d_start_event));
+            d2d_start_event = nullptr;
+        }
+        for (int i = 0; i < ggml_backend_cuda_context::D2D_NUM_SLOTS; ++i) {
+            if (d2d_slot_events[i] != nullptr) {
+                CUDA_CHECK(cudaEventDestroy(d2d_slot_events[i]));
+                d2d_slot_events[i] = nullptr;
+            }
+        }
+        if (d2d_host_descs != nullptr) {
+            CUDA_CHECK(cudaFreeHost(d2d_host_descs));
+            d2d_host_descs = nullptr;
+        }
+        if (d2d_dev_descs != nullptr) {
+            CUDA_CHECK(cudaFree(d2d_dev_descs));
+            d2d_dev_descs = nullptr;
+        }
+    }
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
@@ -2361,6 +2396,76 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_kv_buffer_type(ggml_backend_
     return &bufts[device];
 }
 
+static bool ggml_backend_cuda_batch_copy_d2d_begin(ggml_backend_t backend, const ggml_cuda_d2d_copy_desc * copies, size_t count) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return false;
+    }
+    return ggml_cuda_batch_copy_d2d_begin((ggml_backend_cuda_context *) backend->context, copies, count, false);
+}
+
+static bool ggml_backend_cuda_batch_copy_d2d_begin_marked(ggml_backend_t backend, const ggml_cuda_d2d_copy_desc * copies, size_t count) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return false;
+    }
+    return ggml_cuda_batch_copy_d2d_begin((ggml_backend_cuda_context *) backend->context, copies, count, true);
+}
+
+static void ggml_backend_cuda_batch_copy_d2d_join(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return;
+    }
+    ggml_cuda_batch_copy_d2d_join((ggml_backend_cuda_context *) backend->context);
+}
+
+static bool ggml_backend_cuda_batch_copy_d2d_store(ggml_backend_t backend, const ggml_cuda_d2d_copy_desc * copies, size_t count, bool join_main) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return false;
+    }
+    return ggml_cuda_batch_copy_d2d_store((ggml_backend_cuda_context *) backend->context, copies, count, join_main);
+}
+
+static void ggml_backend_cuda_d2d_store_join(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return;
+    }
+    ggml_cuda_d2d_store_join((ggml_backend_cuda_context *) backend->context);
+}
+
+static bool ggml_backend_cuda_prefetch_mark(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return false;
+    }
+    return ggml_cuda_prefetch_mark((ggml_backend_cuda_context *) backend->context);
+}
+
+static bool ggml_backend_cuda_h2d_begin(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return false;
+    }
+    return ggml_cuda_h2d_begin((ggml_backend_cuda_context *) backend->context);
+}
+
+static void ggml_backend_cuda_h2d_copy(ggml_backend_t backend, ggml_tensor * dst, const void * src_host, size_t offset, size_t size) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return;
+    }
+    ggml_cuda_h2d_copy((ggml_backend_cuda_context *) backend->context, dst, src_host, offset, size);
+}
+
+static void ggml_backend_cuda_h2d_end(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return;
+    }
+    ggml_cuda_h2d_end((ggml_backend_cuda_context *) backend->context);
+}
+
+static void ggml_backend_cuda_h2d_join(ggml_backend_t backend) {
+    if (!ggml_backend_is_cuda(backend)) {
+        return;
+    }
+    ggml_cuda_h2d_join((ggml_backend_cuda_context *) backend->context);
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
     if (strcmp(name, "ggml_backend_register_host_buffer") == 0) {
@@ -2380,6 +2485,36 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_staged_async_host_input_max") == 0) {
         return (void *)ggml_backend_cuda_staged_async_host_input_max;
+    }
+    if (strcmp(name, "ggml_backend_cuda_batch_copy_d2d_begin") == 0) {
+        return (void *)ggml_backend_cuda_batch_copy_d2d_begin;
+    }
+    if (strcmp(name, "ggml_backend_cuda_batch_copy_d2d_begin_marked") == 0) {
+        return (void *)ggml_backend_cuda_batch_copy_d2d_begin_marked;
+    }
+    if (strcmp(name, "ggml_backend_cuda_batch_copy_d2d_join") == 0) {
+        return (void *)ggml_backend_cuda_batch_copy_d2d_join;
+    }
+    if (strcmp(name, "ggml_backend_cuda_batch_copy_d2d_store") == 0) {
+        return (void *)ggml_backend_cuda_batch_copy_d2d_store;
+    }
+    if (strcmp(name, "ggml_backend_cuda_d2d_store_join") == 0) {
+        return (void *)ggml_backend_cuda_d2d_store_join;
+    }
+    if (strcmp(name, "ggml_backend_cuda_prefetch_mark") == 0) {
+        return (void *)ggml_backend_cuda_prefetch_mark;
+    }
+    if (strcmp(name, "ggml_backend_cuda_h2d_begin") == 0) {
+        return (void *)ggml_backend_cuda_h2d_begin;
+    }
+    if (strcmp(name, "ggml_backend_cuda_h2d_copy") == 0) {
+        return (void *)ggml_backend_cuda_h2d_copy;
+    }
+    if (strcmp(name, "ggml_backend_cuda_h2d_end") == 0) {
+        return (void *)ggml_backend_cuda_h2d_end;
+    }
+    if (strcmp(name, "ggml_backend_cuda_h2d_join") == 0) {
+        return (void *)ggml_backend_cuda_h2d_join;
     }
     return nullptr;
 }
