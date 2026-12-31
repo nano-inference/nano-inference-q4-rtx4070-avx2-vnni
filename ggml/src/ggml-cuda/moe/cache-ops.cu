@@ -3,6 +3,7 @@
 #include "common-launch.cuh"
 
 #include <algorithm>
+#include <cfloat>
 
 void * ggml_cuda_internal_address(const ggml_tensor * op, const int i) {
     int64_t addr;
@@ -139,19 +140,21 @@ static __device__ int cache_class_of(const cache_state & st, const int32_t key) 
     return c;
 }
 
-// an empty slot, else the least recently used slot of each list not selected by this layer with the max age/2^class
+// an empty slot, else the least recently used slot of each list not selected by this layer
+// with the minimum hyperbolic score (cn > 0 ? cn/(age+1) : -(age+1)), where cn = crf * decay(age)
 // called by a warp, lane c searches list c
 static __device__ int32_t cache_victim(const cache_state & st, const uint3 n_expert_fd, const int il, const int32_t * s_slot, const int lane) {
-    int32_t s     = -1;
-    int64_t score = -1; // no candidate
-    bool    empty = false;
+    int32_t s       = -1;
+    float   score_f = FLT_MAX;
+    bool    empty   = false;
     if (lane < st.n_class) {
+        uint2 dm = make_uint2(0, 0);
         for (s = st.head[lane]; s >= 0; s = st.next[s]) {
             const int32_t key = st.key_of[s];
             if (key < 0) {
                 break;
             }
-            const uint2 dm = fast_div_modulo((uint32_t) key, n_expert_fd);
+            dm = fast_div_modulo((uint32_t) key, n_expert_fd);
             if ((int) dm.x != il || s_slot[dm.y] == -2) {
                 break;
             }
@@ -160,9 +163,10 @@ static __device__ int32_t cache_victim(const cache_state & st, const uint3 n_exp
             const int32_t key = st.key_of[s];
             empty = key < 0;
             if (!empty) {
-                // age/2^class, times 2^(n_class - 1)
-                const uint32_t key_layer = fastdiv((uint32_t) key, n_expert_fd);
-                score = (st.clock[key_layer] - st.last_use[key]) << (st.n_class - 1 - lane);
+                const int64_t age = st.clock[dm.x] - st.last_use[key];
+                const float   dec = (age >= 0 && age < st.n_decay) ? st.decay[age] : 0.0f;
+                const float   cn  = st.crf[key] * dec;
+                score_f = cn > 0.0f ? cn / (float) (age + 1) : -(float) (age + 1);
             }
         }
     }
@@ -170,19 +174,19 @@ static __device__ int32_t cache_victim(const cache_state & st, const uint3 n_exp
     if (m != 0) {
         return __shfl_sync(0xffffffff, s, __ffs(m) - 1, WARP_SIZE);
     }
-    // the max score, the lower class on ties
+    // lower class wins ties
     int src = lane;
     const int red_start = st.n_class <= 8 ? 4 : (st.n_class <= 16 ? 8 : WARP_SIZE / 2);
     for (int offset = red_start; offset > 0; offset >>= 1) {
-        const int64_t score_o = __shfl_xor_sync(0xffffffff, score, offset, WARP_SIZE);
-        const int     src_o   = __shfl_xor_sync(0xffffffff, src,   offset, WARP_SIZE);
-        if (score_o > score || (score_o == score && src_o < src)) {
-            score = score_o;
-            src   = src_o;
+        const float score_o = __shfl_xor_sync(0xffffffff, score_f, offset, WARP_SIZE);
+        const int   src_o   = __shfl_xor_sync(0xffffffff, src,     offset, WARP_SIZE);
+        if (score_o < score_f || (score_o == score_f && src_o < src)) {
+            score_f = score_o;
+            src     = src_o;
         }
     }
     s = __shfl_sync(0xffffffff, s, src, WARP_SIZE);
-    return score < 0 ? -1 : s;
+    return score_f == FLT_MAX ? -1 : s;
 }
 
 // Phase 2 PTX sm_89 helpers for cache_assign (DEF-051; ballot/popc/ld_nc_s32 live in cache-ops.cuh).
@@ -458,7 +462,9 @@ static __global__ void cache_assign_ptx(
                     uint32_t hi = 0xffffffffu, lo = 0xffffffffu;
                     if (lane < n) {
                         const int32_t k = s_miss[lane];
-                        hi = cache_ptx_float_to_ord(s_crf_cache[k]);
+                        uint32_t mult = cache_ptx_popc(s_tok_mask[k]);
+                        if (mult == 0) { mult = 1; }
+                        hi = cache_ptx_float_to_ord(s_crf_cache[k] * (float) mult);
                         lo = ((uint32_t) s_uniq[k] << 8) | (uint32_t) k;
                     }
                     cache_ptx_warp_bitonic_sort32_u64(hi, lo, lane);
@@ -468,13 +474,17 @@ static __global__ void cache_assign_ptx(
                     __syncwarp();
                 } else if (lane == 0) {
                     for (int i = 1; i < n; ++i) {
-                        const int32_t k  = s_miss[i];
-                        const float   c  = s_crf_cache[k];
-                        const int32_t ue = s_uniq[k];
+                        const int32_t k    = s_miss[i];
+                        uint32_t      mult = cache_ptx_popc(s_tok_mask[k]);
+                        if (mult == 0) { mult = 1; }
+                        const float   c    = s_crf_cache[k] * (float) mult;
+                        const int32_t ue   = s_uniq[k];
                         int j = i;
                         for (; j > 0; --j) {
-                            const int32_t kj = s_miss[j - 1];
-                            const float   cj = s_crf_cache[kj];
+                            const int32_t kj     = s_miss[j - 1];
+                            uint32_t      mult_j = cache_ptx_popc(s_tok_mask[kj]);
+                            if (mult_j == 0) { mult_j = 1; }
+                            const float   cj     = s_crf_cache[kj] * (float) mult_j;
                             if (!(cj > c || (cj == c && s_uniq[kj] > ue))) {
                                 break;
                             }
@@ -546,13 +556,13 @@ static __global__ void cache_assign_ptx(
             }
 
             if (n_copy > 0) {
-                int32_t s_cur = -1;
-                int64_t score = -1;
-                bool    empty = false;
+                int32_t s_cur   = -1;
+                float   score_f = FLT_MAX;
+                bool    empty   = false;
                 auto scan_from = [&](int32_t start) {
-                    s_cur = -1;
-                    score = -1;
-                    empty = false;
+                    s_cur   = -1;
+                    score_f = FLT_MAX;
+                    empty   = false;
                     for (int32_t x = start; x >= 0; x = st.next[x]) {
                         const int32_t key = st.key_of[x];
                         if (key < 0) {
@@ -563,7 +573,10 @@ static __global__ void cache_assign_ptx(
                         const uint2 dm = fast_div_modulo((uint32_t) key, n_expert_fd);
                         if ((int) dm.x != il || s_slot[dm.y] == -2) {
                             s_cur = x;
-                            score = (cache_ptx_ld_nc_s64(st.clock + dm.x) - st.last_use[key]) << (st.n_class - 1 - lane);
+                            const int64_t age = cache_ptx_ld_nc_s64(st.clock + dm.x) - st.last_use[key];
+                            const float   dec = (age >= 0 && age < st.n_decay) ? cache_ptx_ld_nc_f32(st.decay + age) : 0.0f;
+                            const float   cn  = st.crf[key] * dec;
+                            score_f = cn > 0.0f ? cn / (float) (age + 1) : -(float) (age + 1);
                             return;
                         }
                     }
@@ -580,34 +593,29 @@ static __global__ void cache_assign_ptx(
                         win_lane = (int) cache_ptx_ctz(m);
                         asm("shfl.sync.idx.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(v) : "r"(s_cur), "r"(win_lane));
                     } else {
-                        int64_t sc  = score;
-                        int     src = lane;
+                        float sc  = score_f;
+                        int   src = lane;
                         for (int offset = red_start; offset > 0; offset >>= 1) {
-                            const uint32_t lo = (uint32_t) sc;
-                            const uint32_t hi = (uint32_t) ((uint64_t) sc >> 32);
-                            uint32_t lo_o, hi_o;
+                            uint32_t sc_bits = __float_as_uint(sc);
+                            uint32_t sc_o_bits;
                             int src_o;
-                            asm("shfl.sync.bfly.b32 %0, %3, %6, 31, 0xffffffff;\n\t"
-                                "shfl.sync.bfly.b32 %1, %4, %6, 31, 0xffffffff;\n\t"
-                                "shfl.sync.bfly.b32 %2, %5, %6, 31, 0xffffffff;"
-                                : "=r"(lo_o), "=r"(hi_o), "=r"(src_o)
-                                : "r"(lo), "r"(hi), "r"(src), "r"(offset));
-                            const int64_t sc_o = (int64_t) (((uint64_t) hi_o << 32) | lo_o);
-                            if (sc_o > sc || (sc_o == sc && src_o < src)) {
+                            asm("shfl.sync.bfly.b32 %0, %2, %4, 31, 0xffffffff;\n\t"
+                                "shfl.sync.bfly.b32 %1, %3, %4, 31, 0xffffffff;"
+                                : "=r"(sc_o_bits), "=r"(src_o)
+                                : "r"(sc_bits), "r"(src), "r"(offset));
+                            const float sc_o = __uint_as_float(sc_o_bits);
+                            if (sc_o < sc || (sc_o == sc && src_o < src)) {
                                 sc  = sc_o;
                                 src = src_o;
                             }
                         }
-                        const uint32_t lo0 = (uint32_t) sc;
-                        const uint32_t hi0 = (uint32_t) ((uint64_t) sc >> 32);
-                        uint32_t b_lo, b_hi;
-                        asm("shfl.sync.idx.b32 %0, %3, 0, 31, 0xffffffff;\n\t"
-                            "shfl.sync.idx.b32 %1, %4, 0, 31, 0xffffffff;\n\t"
-                            "shfl.sync.idx.b32 %2, %5, 0, 31, 0xffffffff;"
-                            : "=r"(win_lane), "=r"(b_lo), "=r"(b_hi)
-                            : "r"(src), "r"(lo0), "r"(hi0));
-                        const int64_t best_sc = (int64_t) (((uint64_t) b_hi << 32) | b_lo);
-                        if (best_sc < 0) {
+                        uint32_t b_bits;
+                        asm("shfl.sync.idx.b32 %0, %2, 0, 31, 0xffffffff;\n\t"
+                            "shfl.sync.idx.b32 %1, %3, 0, 31, 0xffffffff;"
+                            : "=r"(win_lane), "=r"(b_bits)
+                            : "r"(src), "r"(__float_as_uint(sc)));
+                        const float best_sc = __uint_as_float(b_bits);
+                        if (best_sc == FLT_MAX) {
                             v        = -1;
                             win_lane = -1;
                         } else {
@@ -725,20 +733,32 @@ static __global__ void cache_assign_ptx(
         }
         if (n_keep > 0) {
             const float * crf = st.crf + (int64_t) il*st.n_expert;
+            const int n_used = n_ids/n_tokens;
+            auto expert_score = [&](int32_t e) {
+                uint64_t tmask = 0;
+                for (int idx = 0; idx < n_ids; ++idx) {
+                    if (s_ids[idx] == e) {
+                        tmask |= 1ull << (idx / n_used);
+                    }
+                }
+                const int m = __popcll(tmask);
+                return crf[e] * (float) (m > 0 ? m : 1);
+            };
             for (int i = 1; i < n; ++i) {
-                const int32_t k = s_miss[i];
-                const int32_t e = s_uniq[k];
+                const int32_t k   = s_miss[i];
+                const int32_t e   = s_uniq[k];
+                const float   s_e = expert_score(e);
                 int j = i;
                 for (; j > 0; --j) {
-                    const int32_t e_j = s_uniq[s_miss[j - 1]];
-                    if (!(crf[e_j] > crf[e] || (crf[e_j] == crf[e] && e_j > e))) {
+                    const int32_t e_j   = s_uniq[s_miss[j - 1]];
+                    const float   s_ej  = expert_score(e_j);
+                    if (!(s_ej > s_e || (s_ej == s_e && e_j > e))) {
                         break;
                     }
                     s_miss[j] = s_miss[j - 1];
                 }
                 s_miss[j] = k;
             }
-            const int n_used = n_ids/n_tokens;
 #pragma unroll
             for (int t = 0; t < CUDA_CACHE_SHARE_MAX_TOKENS; ++t) {
                 token_zero[t] = 0;

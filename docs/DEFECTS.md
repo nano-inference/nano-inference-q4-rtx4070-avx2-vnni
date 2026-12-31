@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (52 active entries: 36 `FIXED`, 16 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (53 active entries: 37 `FIXED`, 16 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -73,3 +73,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-066](defects/DEF-066.md) | 2026-12-31 | ggml-cuda / nano-context / server-loop, `1 MiB` pinned async H2D staging ring (`64 KiB` cap), async `ev_layer_inp_written` event wait before `nano_synchronize(ctx_tgt)`, and same-stream `sched_active` sync skip (syncs `-18%` to `-20%`, `Gap 2` `-32%` to `-36%`, Suite A `+0.25%`, Suite B `+1.20%`, `LONG22K +1.07%`, all `CI95 > 0`, `+0 MiB` VRAM, `18/18` parity) | FIXED |
 | [DEF-067](defects/DEF-067.md) | 2026-12-31 | negative experiment, `sched_active_synced` tracking + unconditional `sched_active_gpu` (eliminated `Gap 2` `-73%` to `-83%` and `sync_cpu` `-74%` to `-89%`, but widened `Gap 3` `+9` to `+23 us` and raised `host_call_wait_ptx` `+1.7` to `+6.8 ms` via P-core contention; pooled Suite A `+0.07%`, Suite B `-0.17%`, balanced `LONG22K +0.14%`, `36/36` parity; reverted) | WONTFIX |
 | [DEF-068](defects/DEF-068.md) | 2026-12-31 | negative experiment, concave-cost `BudgetSpec`/`TableTune` verify-length selection vs `p_path = 0.40` (34-config live sweep + `T_round(1..8)` + 5,125-token calibration, simulator `r = 0.9957`, `MAE = 1.44%`; flat `0.40` already hits `99.4%-100.2%` of in-sample Bayes-optimal SSP ceiling; `~95%+` of Oracle gap is aleatoric top-16 softmax noise; kept `0.40`) | WONTFIX |
+| [DEF-069](defects/DEF-069.md) | 2026-12-31 | ggml-cuda / nano-moe-cache, 1-warp 8-class hyperbolic decode eviction (`cn/(age+1)`) + `crf * mult` CPU-miss admission + classic `age/2^c` `learn()` + `cache_victim` `dm.x` reuse (live decode misses `-3.17%` to `-4.86%`, PCIe uploads `-3.05%` to `-4.63%`, exact-tape Suite A `+0.56%`, Suite B `+1.16%`, Suite C `+0.23%`, `REG:56 to 48`, `STACK:0`, `40/40` parity, `+0 MiB` VRAM, `22/22` SHA parity) | FIXED |

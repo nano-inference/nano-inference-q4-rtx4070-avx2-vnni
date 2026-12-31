@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -155,13 +156,25 @@ struct cache_ref {
             carry[il] = (int32_t) (acc & 0xffff);
             size_t n_keep = std::min<uint64_t>(acc >> 16, misses.size());
             if (n_keep > 0) {
+                const int n_used = n_ids/n_tokens;
+                std::vector<uint64_t> tmask(n_expert, 0);
+                for (int k = 0; k < n_ids; k++) {
+                    tmask[ids[k]] |= 1ull << (k/n_used);
+                }
+                auto popc64 = [](uint64_t x) {
+                    int cnt = 0;
+                    while (x != 0) {
+                        x &= x - 1;
+                        cnt++;
+                    }
+                    return cnt > 0 ? cnt : 1;
+                };
                 std::sort(misses.begin(), misses.end(), [&](int32_t a, int32_t b) {
-                    const float crf_a = crf[il*n_expert + a];
-                    const float crf_b = crf[il*n_expert + b];
+                    const float crf_a = crf[il*n_expert + a]*(float) popc64(tmask[a]);
+                    const float crf_b = crf[il*n_expert + b]*(float) popc64(tmask[b]);
                     return crf_a != crf_b ? crf_a < crf_b : a < b;
                 });
                 // each gets a slot that no other expert of its tokens has, a miss that gets none is copied
-                const int n_used = n_ids/n_tokens;
                 std::vector<uint64_t> token_zero(n_tokens, 0);
                 for (size_t i = 0; i < n_keep; ) {
                     const int32_t e = misses[i];
@@ -195,9 +208,9 @@ struct cache_ref {
         std::sort(misses.begin(), misses.end());
         int32_t n_miss = 0;
         for (int32_t e : misses) {
-            // an empty slot, else the least recently used slot of each class with the max age/2^class
+            // an empty slot, else the least recently used slot of each class with min hyperbolic score (lower class wins ties)
             int32_t v       = -1;
-            int64_t v_score = -1;
+            float   v_score = FLT_MAX;
             for (int c = 0; c < n_class; c++) {
                 // the selected experts of this layer keep their slots
                 int32_t s = head()[c];
@@ -212,9 +225,11 @@ struct cache_ref {
                     v = s;
                     break;
                 }
-                // age/2^class, times 2^(n_class - 1)
-                const int64_t score = (clock[key / n_expert] - last_use[key]) << (n_class - 1 - c);
-                if (score > v_score) {
+                const int64_t age   = clock[key / n_expert] - last_use[key];
+                const float   dec   = (age >= 0 && age < n_decay) ? decay[age] : 0.0f;
+                const float   cn    = crf[key]*dec;
+                const float   score = cn > 0.0f ? cn/(float) (age + 1) : -(float) (age + 1);
+                if (score < v_score) {
                     v       = s;
                     v_score = score;
                 }

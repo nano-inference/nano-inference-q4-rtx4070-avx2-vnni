@@ -38,7 +38,9 @@
 // slot_map[il][e] is the slot of expert e of layer il, n_slots or later if not cached, the host slot map tensor
 // CRF (combined recency and frequency) = uses of an expert, decayed with a half-life of N tokens, retained across evictions
 // class = floor(log2(CRF)), at most n_class - 1; each slot is in the LRU list of the class, as of its last use
-// victim: an empty slot, or the least recently used slot of each list not in the current plan() with the max age/2^class
+// decode victim (plan): an empty slot, or min cn/(age + 1) (cn = crf * decay(age)) across class heads not in current plan()
+// CPU miss admission (plan): sort misses by crf * mult (distinct token multiplicity in current plan())
+// prefill victim (learn): classic max age/2^class across class heads
 struct moe_cache_lru {
     static constexpr int   n_class  = 8; // floor(log2(1/(1 - 2^(-1/crf_half_life)))) = 7, class of CRF_max for half-life of 128
     static constexpr float crf_half_life = 128.0f; // tokens
@@ -70,6 +72,7 @@ struct moe_cache_lru {
     uint32_t seen_gen = 0;
     std::vector<int32_t> uniq;  // the distinct selected experts
     std::vector<int32_t> misses;
+    std::vector<int32_t> mult;  // [n_expert] token multiplicity in current plan()
     std::vector<uint64_t> token_zero; // [n_tokens] zero slots used by each token
 
     void init(int32_t n_layer, int32_t n_expert, int32_t n_slots) {
@@ -80,6 +83,7 @@ struct moe_cache_lru {
         last_use.assign((size_t) n_layer*n_expert, -1);
         clock.assign(n_layer, 0);
         seen.assign(n_expert, 0);
+        mult.assign(n_expert, 0);
         reset_slots(n_slots);
     }
 
@@ -203,9 +207,9 @@ struct moe_cache_lru {
         return -1;
     }
 
-    int32_t victim(int32_t il) const {
+    int32_t victim(int32_t il, bool allow_hyperbolic = true) const {
         int32_t res = -1;
-        double res_score = -1.0;
+        double res_score = allow_hyperbolic ? 1e300 : -1.0;
         for (int c = 0; c < n_class; ++c) {
             const int32_t s = candidate(c, il);
             if (s < 0) {
@@ -215,11 +219,21 @@ struct moe_cache_lru {
             if (key < 0) {
                 return s; // unused slot
             }
-            const int64_t age   = clock[key_layer(key)] - last_use[key];
-            const double  score = std::ldexp((double) age, -c); // age/2^class
-            if (score > res_score) {
-                res       = s;
-                res_score = score;
+            const int64_t age = clock[key_layer(key)] - last_use[key];
+            if (allow_hyperbolic) {
+                const float dec = (age >= 0 && age < n_decay) ? decay(age) : 0.0f;
+                const float cn  = crf[key]*dec;
+                const double score = (double) (cn > 0.0f ? cn/(float) (age + 1) : -(float) (age + 1));
+                if (score < res_score) {
+                    res       = s;
+                    res_score = score;
+                }
+            } else {
+                const double score = std::ldexp((double) age, -c); // age/2^class
+                if (score > res_score) {
+                    res       = s;
+                    res_score = score;
+                }
             }
         }
         if (res < 0) {
@@ -266,7 +280,7 @@ struct moe_cache_lru {
             if (s < n_slots) {
                 move(s, class_of(make_key(il, e)));
             } else if (crf_now(e) >= crf_learn) {
-                fills.push_back({ e, insert(il, e) });
+                fills.push_back({ e, insert(il, e, /*allow_hyperbolic=*/false) });
             }
         }
     }
@@ -280,8 +294,8 @@ struct moe_cache_lru {
     }
 
     // put expert e of layer il in the slot of a victim
-    int32_t insert(int32_t il, int32_t e) {
-        const int32_t s = victim(il);
+    int32_t insert(int32_t il, int32_t e, bool allow_hyperbolic = true) {
+        const int32_t s = victim(il, allow_hyperbolic);
         if (key_of[s] >= 0) {
             slot_map[key_layer(key_of[s])][key_expert(key_of[s])] = empty;
         } else {
@@ -340,16 +354,25 @@ struct moe_cache_lru {
             }
         }
 
-        // the misses with the lowest CRF are left to the CPU, a miss that keeps being used gains CRF and enters the cache
+        // the misses with the lowest multiplicity-weighted CRF are left to the CPU
         // all misses are used at the same clock, so their CRF compare without decay
         const size_t n_c = std::min(n_cpu(misses.size()), misses.size());
         if (n_c > 0) {
+            GGML_ASSERT((size_t) n_tokens*n_used == n_ids);
+            for (int32_t e : misses) {
+                mult[e] = 0;
+            }
+            for (int64_t it = 0; it < n_tokens; ++it) {
+                for (int32_t k = 0; k < n_used; ++k) {
+                    const int32_t e = ids[it*n_used + k];
+                    mult[e]++;
+                }
+            }
             std::sort(misses.begin(), misses.end(), [&](int32_t a, int32_t b) {
-                const float crf_a = crf[make_key(il, a)];
-                const float crf_b = crf[make_key(il, b)];
+                const float crf_a = crf[make_key(il, a)]*(float) std::max(1, mult[a]);
+                const float crf_b = crf[make_key(il, b)]*(float) std::max(1, mult[b]);
                 return crf_a != crf_b ? crf_a < crf_b : a < b;
             });
-            GGML_ASSERT((size_t) n_tokens*n_used == n_ids);
             token_zero.assign(n_tokens, 0);
             size_t n_keep = n_c;
             for (size_t i = 0; i < n_keep; ) {
@@ -388,7 +411,7 @@ struct moe_cache_lru {
         // so consecutive experts often get consecutive slots and one upload
         std::sort(misses.begin(), misses.end());
         for (int32_t e : misses) {
-            fills.push_back({ e, insert(il, e) });
+            fills.push_back({ e, insert(il, e, /*allow_hyperbolic=*/true) });
         }
         clock[il] += n_tokens;
         return true;
