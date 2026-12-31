@@ -28,7 +28,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-018](bibliography/BIB-018.md) | Prefix reuse and GDN state checkpoints for hybrid models | model | web, code, derived, candidate |
 | [BIB-019](bibliography/BIB-019.md) | GDN F32 state under DFlash2 verification and rollback-free models | spec | web, code, derived, candidate |
 | [BIB-020](bibliography/BIB-020.md) | Attention scheduling on Ada: Stream-K, Split-K, and FP8/INT8 rates | cuda | ref, web, code, measured, candidate |
-| [BIB-023](bibliography/BIB-023.md) | Ada sm_89 instruction facts and low-bit GEMV/GEMM decode idioms | cuda | ref, code, measured |
+| [BIB-023](bibliography/BIB-023.md) | Ada sm_89 instruction facts and low-bit GEMV/GEMM decode idioms | cuda | ref, web, code, measured |
 | [BIB-024](bibliography/BIB-024.md) | GPU numeric primitives: fastdiv, radix top-k, split argmax, sampling | cuda | web, code, measured, candidate |
 | [BIB-025](bibliography/BIB-025.md) | Speculative decoding cost model and DFlash2 adaptive path truncation | spec | web, code, measured |
 | [BIB-026](bibliography/BIB-026.md) | Draft sources and MoE expert-union verification cost | spec | web, code, measured, candidate |
