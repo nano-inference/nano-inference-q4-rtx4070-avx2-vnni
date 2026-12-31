@@ -227,14 +227,16 @@ static void host_call_poll(ggml_cuda_internal_async * as) {
             t_active = t;
             served   = false;
         }
-        if (t - std::max(t_active, as->t_arm.load(std::memory_order_relaxed)) < CUDA_HOST_CALL_IDLE_US) {
+        if (as->n_waiters.load(std::memory_order_acquire) > 0 ||
+                t - std::max(t_active, as->t_arm.load(std::memory_order_relaxed)) < CUDA_HOST_CALL_IDLE_US) {
             continue;
         }
         // a graph that is queued wakes the thread; the timeout is for a graph that runs longer than the idle time
         std::unique_lock<std::mutex> lock(as->mtx);
         as->sleeping.store(true, std::memory_order_seq_cst);
         as->cv.wait_for(lock, std::chrono::milliseconds(100), [as] {
-            return as->stop.load() || host_call_now_us() - as->t_arm.load() < CUDA_HOST_CALL_IDLE_US;
+            return as->stop.load() || as->n_waiters.load(std::memory_order_acquire) > 0 ||
+                    host_call_now_us() - as->t_arm.load() < CUDA_HOST_CALL_IDLE_US;
         });
         as->sleeping.store(false, std::memory_order_relaxed);
         t_active = host_call_now_us();
@@ -608,10 +610,19 @@ void ggml_cuda_internal_async_join(ggml_backend_cuda_context & ctx, const ggml_t
     }
 }
 
-void ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx) {
+bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx) {
     ggml_cuda_internal_async & as = *ctx.internal_async;
     if (as.requests.empty()) {
-        return;
+        return false;
+    }
+    if (as.poller.joinable()) {
+        as.n_waiters.fetch_add(1, std::memory_order_acq_rel);
+        ggml_cuda_internal_async_wake(as);
+        CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
+        as.n_waiters.fetch_sub(1, std::memory_order_release);
+        (void) ((volatile int32_t *) as.bell)[CUDA_HOST_CALL_DONE];
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return true;
     }
     int poll = 0;
     for (;;) {
@@ -629,6 +640,7 @@ void ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx) {
     // the thread that called the functions has set DONE after their writes
     (void) ((volatile int32_t *) as.bell)[CUDA_HOST_CALL_DONE];
     std::atomic_thread_fence(std::memory_order_acquire);
+    return false;
 }
 
 void ggml_cuda_internal_async_arm(ggml_backend_cuda_context & ctx) {

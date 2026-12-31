@@ -443,6 +443,7 @@ private:
 
     ggml_backend_sched * sched_active     = nullptr;
     ggml_backend_t       sched_active_gpu = nullptr;
+    bool                 sched_dirty      = true;
 
     // host buffer for the model output (logits and embeddings)
     ggml_backend_buffer_ptr buf_output;

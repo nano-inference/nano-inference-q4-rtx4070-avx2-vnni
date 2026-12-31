@@ -865,6 +865,7 @@ void nano_context::sched_new(const sched_params & params) {
     decode_graphs.clear();
     sched_active     = nullptr;
     sched_active_gpu = nullptr;
+    sched_dirty      = true;
 
     ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
     ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
@@ -980,12 +981,18 @@ nano_context * nano_context::sched_shared_parent() const {
 
 void nano_context::sched_sync_family() {
     nano_context * root = sched_child ? ctx_parent : this;
-    if (root != this) {
+    if (root != this && root->sched_dirty) {
         ggml_backend_sched_synchronize(root->sched.get());
+        root->sched_dirty      = false;
+        root->sched_active     = nullptr;
+        root->sched_active_gpu = nullptr;
     }
     for (nano_context * child : root->ctx_children) {
-        if (child != this) {
+        if (child != this && child->sched_dirty) {
             ggml_backend_sched_synchronize(child->sched.get());
+            child->sched_dirty      = false;
+            child->sched_active     = nullptr;
+            child->sched_active_gpu = nullptr;
         }
     }
 }
@@ -1017,6 +1024,7 @@ void nano_context::sched_reserve() {
     reset_decode_graphs();
     sched_active     = nullptr;
     sched_active_gpu = nullptr;
+    sched_dirty      = true;
 
     gf_res_reserve->set_max_nodes(max_nodes);
     gf_res_reserve->reset();
@@ -1202,8 +1210,12 @@ void nano_context::synchronize() {
         return;
     }
 
-    ggml_backend_sched_synchronize(sched.get());
-    sched_active_gpu = nullptr;
+    if (sched_dirty) {
+        ggml_backend_sched_synchronize(sched.get());
+        sched_dirty      = false;
+        sched_active     = nullptr;
+        sched_active_gpu = nullptr;
+    }
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -1502,6 +1514,7 @@ void nano_context::output_embd_spans(const nano_ubatch & ubatch, ggml_tensor * t
     for (size_t s = 0; s < spans.size(); ++s) {
         auto & out = embd_span[spans[s].id];
         out.resize(n_row);
+        sched_dirty = true;
         ggml_backend_tensor_get_async(backend_embd, t_embd_span, out.data(), s*n_row*sizeof(float), n_row*sizeof(float));
     }
 }
@@ -2245,6 +2258,7 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
     }
 
     sched_active = cur_sched;
+    sched_dirty  = true;
 
     // set the input data for the input tensors
     {
@@ -2538,6 +2552,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
         inject_backend = inject_src->ev_layer_inp_written ? backend_from_dev(inject_src->layer_inp_dev_dev) : nullptr;
         if (inject_backend) {
             if (!sched_child) {
+                sched_dirty = true;
                 ggml_backend_event_wait(inject_backend, inject_src->ev_layer_inp_written.get());
             } else {
                 // wait on the host: a device-side wait would stall our queue for the whole target batch
@@ -2549,6 +2564,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     }
     if (layer_inp_dev && ev_layer_inp_read && ev_layer_inp_read_recorded) {
         // do not overwrite rows the reader has not consumed yet
+        sched_dirty = true;
         ggml_backend_event_wait(layer_inp_backend, ev_layer_inp_read.get());
     }
 
@@ -2556,6 +2572,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     ggml_backend_t state_backend = nullptr;
     const bool write_h_nextn     = false;
     if (write_h_nextn && ev_h_nextn_read_recorded) {
+        sched_dirty = true;
         ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
     }
 
@@ -2635,6 +2652,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             if (n_outputs) {
                 GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                 GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
+                sched_dirty = true;
                 ggml_backend_tensor_get_async(backend_res, t_logits, logits_out, 0, n_outputs*n_vocab*sizeof(float));
                 std::fill_n(logits_done.begin() + n_outputs_prev, n_outputs, true);
             }
@@ -2645,6 +2663,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             ggml_backend_t backend_inp = ggml_backend_sched_get_tensor_backend(get_active_sched(), inp);
             GGML_ASSERT(backend_inp != nullptr);
 
+            sched_dirty = true;
             ggml_backend_tensor_get_async(backend_inp, inp, logits_inp.data + n_outputs_prev*inp->ne[0], 0, ggml_nbytes(inp));
         }
 
@@ -2662,6 +2681,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             if (n_outputs) {
                 GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                 GGML_ASSERT((n_outputs_prev + n_outputs)*n_embd_out <= (int64_t) embd.size);
+                sched_dirty = true;
                 ggml_backend_tensor_get_async(backend_embd, t_embd, embd_out, 0, n_outputs*n_embd_out*sizeof(float));
             }
         }
@@ -2685,6 +2705,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
                 float * embd_nextn_out = embd_nextn.data + offset*n_embd;
 
                 GGML_ASSERT((offset + n_rows)*n_embd <= (int64_t) embd_nextn.size);
+                sched_dirty = true;
                 ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn_out, 0, n_rows*n_embd*sizeof(float));
                 extract_all_idxs = extract_all_idxs || !masked;
             }
@@ -2701,6 +2722,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             const auto stride = n_vocab;
 
             // async copy the sampling data from the backend to the host
+            sched_dirty = true;
             if (res->t_sampled_2d) {
                 GGML_ASSERT(ggml_nelements(res->t_sampled_2d) == n_outputs);
                 GGML_ASSERT((size_t) (n_outputs_prev + n_outputs) <= sampling.sampled.size);
@@ -2723,14 +2745,17 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     } while (mctx->next());
 
     if (layer_inp_dev && ev_layer_inp_written) {
+        sched_dirty = true;
         ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
     }
     if (write_h_nextn) {
+        sched_dirty = true;
         ggml_backend_event_record(ev_h_nextn_written.get(), h_nextn_backend);
         ev_h_nextn_written_recorded = true;
     }
     if (state_src) {
         if (state_backend) {
+            sched_dirty = true;
             ggml_backend_event_record(state_src->ev_h_nextn_read.get(), state_backend);
             state_src->ev_h_nextn_read_recorded = true;
         } else {
@@ -2739,6 +2764,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     }
     if (inject_src) {
         if (inject_backend) {
+            sched_dirty = true;
             ggml_backend_event_record(inject_src->ev_layer_inp_read.get(), inject_backend);
             inject_src->ev_layer_inp_read_recorded = true;
         } else {
@@ -3000,6 +3026,7 @@ bool nano_context::extract_layer_inputs(const llm_graph_result * res, size_t tok
         ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(get_active_sched(), t);
         GGML_ASSERT(backend != nullptr);
         // Tensor-split backends require a zero source offset.
+        sched_dirty = true;
         ggml_backend_tensor_get_async(backend, t, embd_layer_inp[il].data + dst_offset, 0, nbytes);
         extracted = true;
     }
@@ -3231,6 +3258,7 @@ ggml_cgraph * nano_context::graph_reserve(
     reset_decode_graphs();
     sched_active     = nullptr;
     sched_active_gpu = nullptr;
+    sched_dirty      = true;
 
     auto * gf = graph_build_reserve(n_tokens, n_seqs, n_outputs, mctx);
 
@@ -3336,6 +3364,7 @@ ggml_status nano_context::graph_compute(
 
     copy_experts.reset();
 
+    sched_dirty = true;
     auto status = ggml_backend_sched_graph_compute_async(get_active_sched(), gf);
     if (status != GGML_STATUS_SUCCESS) {
         NANO_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
@@ -3383,6 +3412,7 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
 
     if (ids != st.ids || (int64_t) st.used.size() != n_expert) {
         st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
+        lctx->sched_dirty = true;
         ggml_backend_tensor_get_async(backend, ids, st.ids_data.data(), 0, ggml_nbytes(ids));
         ggml_backend_synchronize(backend);
 
@@ -3423,6 +3453,7 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
                 continue;
             }
             if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
+                lctx->sched_dirty = true;
                 ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
             }
             e   += n;
@@ -3434,6 +3465,7 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
         const size_t size    = (last + 1 - next)*expert_size + padding;
         if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
+            lctx->sched_dirty = true;
             ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
         }
 

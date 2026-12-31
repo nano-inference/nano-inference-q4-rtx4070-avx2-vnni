@@ -669,6 +669,11 @@ struct nano_file_row_reader::impl {
     mutable std::mutex              reap_mtx;
     mutable std::condition_variable reap_cv;
     mutable std::condition_variable done_cv;
+    mutable std::atomic<uint32_t> async_waiters{0};
+    bool        bg_submit_mode = false;
+    bool        bg_init_done   = false;
+    bool        bg_init_ok     = false;
+    mutable int32_t bg_rows[RING_ENTRIES] = {};
     bool        reap_stop = false;
     std::thread reap_thread;
 
@@ -751,6 +756,7 @@ struct nano_file_row_reader::impl {
 
     void cleanup() {
         stop_reaper();
+        bg_submit_mode = false;
 #if defined(SYS_io_uring_register)
         if (fixed_buf && ring_fd >= 0) {
             (void) syscall(SYS_io_uring_register, ring_fd, IORING_UNREGISTER_BUFFERS, NULL, 0u);
@@ -869,6 +875,228 @@ struct nano_file_row_reader::impl {
         }
     }
 
+    void bg_io_loop() {
+        int      bg_ring_fd   = -1;
+        bool     bg_fixed_fd  = false;
+        bool     bg_fixed_buf = false;
+        void *   bg_sq_ptr    = MAP_FAILED;
+        void *   bg_cq_ptr    = MAP_FAILED;
+        size_t   bg_sq_sz     = 0;
+        size_t   bg_cq_sz     = 0;
+        bool     bg_single_mm = false;
+        struct io_uring_sqe * bg_sqes = nullptr;
+        size_t   bg_sqes_sz   = 0;
+        uint32_t * bg_sq_tail = nullptr;
+        uint32_t * bg_sq_mask = nullptr;
+        uint32_t * bg_sq_arr  = nullptr;
+        uint32_t * bg_cq_head = nullptr;
+        uint32_t * bg_cq_tail = nullptr;
+        uint32_t * bg_cq_mask = nullptr;
+        struct io_uring_cqe * bg_cqes = nullptr;
+
+        auto cleanup_bg = [&]() {
+#if defined(SYS_io_uring_register)
+            if (bg_fixed_buf && bg_ring_fd >= 0) {
+                (void) syscall(SYS_io_uring_register, bg_ring_fd, IORING_UNREGISTER_BUFFERS, NULL, 0u);
+                bg_fixed_buf = false;
+            }
+#endif
+            if (bg_sqes != nullptr) {
+                munmap(bg_sqes, bg_sqes_sz);
+                bg_sqes = nullptr;
+            }
+            if (bg_cq_ptr != MAP_FAILED && !bg_single_mm) {
+                munmap(bg_cq_ptr, bg_cq_sz);
+            }
+            bg_cq_ptr = MAP_FAILED;
+            if (bg_sq_ptr != MAP_FAILED) {
+                munmap(bg_sq_ptr, bg_sq_sz);
+                bg_sq_ptr = MAP_FAILED;
+            }
+            if (bg_ring_fd >= 0) {
+                close(bg_ring_fd);
+                bg_ring_fd = -1;
+            }
+        };
+
+        struct io_uring_params p;
+        std::memset(&p, 0, sizeof(p));
+        uint32_t fast_flags = 0;
+#ifdef IORING_SETUP_SINGLE_ISSUER
+        fast_flags |= IORING_SETUP_SINGLE_ISSUER;
+#endif
+#ifdef IORING_SETUP_COOP_TASKRUN
+        fast_flags |= IORING_SETUP_COOP_TASKRUN;
+#endif
+#ifdef IORING_SETUP_DEFER_TASKRUN
+        fast_flags |= IORING_SETUP_DEFER_TASKRUN;
+#endif
+        p.flags = fast_flags;
+        bg_ring_fd = (int) syscall(SYS_io_uring_setup, RING_ENTRIES, &p);
+        if (bg_ring_fd < 0 && fast_flags != 0) {
+            std::memset(&p, 0, sizeof(p));
+            bg_ring_fd = (int) syscall(SYS_io_uring_setup, RING_ENTRIES, &p);
+        }
+
+        if (bg_ring_fd >= 0) {
+            bg_sq_sz = p.sq_off.array + p.sq_entries * sizeof(uint32_t);
+            bg_cq_sz = p.cq_off.cqes  + p.cq_entries * sizeof(struct io_uring_cqe);
+            bg_single_mm = (p.features & IORING_FEAT_SINGLE_MMAP) != 0;
+            if (bg_single_mm) {
+                if (bg_cq_sz > bg_sq_sz) {
+                    bg_sq_sz = bg_cq_sz;
+                }
+                bg_cq_sz = bg_sq_sz;
+            }
+
+            bg_sq_ptr = mmap(NULL, bg_sq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, bg_ring_fd, IORING_OFF_SQ_RING);
+            if (bg_sq_ptr != MAP_FAILED) {
+                if (bg_single_mm) {
+                    bg_cq_ptr = bg_sq_ptr;
+                } else {
+                    bg_cq_ptr = mmap(NULL, bg_cq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, bg_ring_fd, IORING_OFF_CQ_RING);
+                }
+                if (bg_cq_ptr != MAP_FAILED) {
+                    bg_sqes_sz = p.sq_entries * sizeof(struct io_uring_sqe);
+                    void * sqes_mm = mmap(NULL, bg_sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, bg_ring_fd, IORING_OFF_SQES);
+                    if (sqes_mm != MAP_FAILED) {
+                        bg_sqes = (struct io_uring_sqe *) sqes_mm;
+                        uint8_t * sb = (uint8_t *) bg_sq_ptr;
+                        uint8_t * cb = (uint8_t *) bg_cq_ptr;
+                        bg_sq_tail = (uint32_t *) (sb + p.sq_off.tail);
+                        bg_sq_mask = (uint32_t *) (sb + p.sq_off.ring_mask);
+                        bg_sq_arr  = (uint32_t *) (sb + p.sq_off.array);
+                        bg_cq_head = (uint32_t *) (cb + p.cq_off.head);
+                        bg_cq_tail = (uint32_t *) (cb + p.cq_off.tail);
+                        bg_cq_mask = (uint32_t *) (cb + p.cq_off.ring_mask);
+                        bg_cqes    = (struct io_uring_cqe *) (cb + p.cq_off.cqes);
+#if defined(SYS_io_uring_register)
+                        if (syscall(SYS_io_uring_register, bg_ring_fd, IORING_REGISTER_FILES, &fd, 1u) == 0) {
+                            bg_fixed_fd = true;
+                        }
+                        struct iovec iov = { async_base, async_sz };
+                        if (syscall(SYS_io_uring_register, bg_ring_fd, IORING_REGISTER_BUFFERS, &iov, 1u) == 0) {
+                            bg_fixed_buf = true;
+                        }
+#endif
+                    }
+                }
+            }
+        }
+
+        const bool ok = (bg_ring_fd >= 0 && bg_sqes != nullptr);
+        if (!ok) {
+            cleanup_bg();
+        }
+        {
+            std::lock_guard<std::mutex> lk(reap_mtx);
+            bg_init_ok   = ok;
+            bg_init_done = true;
+        }
+        done_cv.notify_all();
+        if (!ok) {
+            return;
+        }
+
+        const uint32_t smask = *bg_sq_mask;
+        const uint32_t cmask = *bg_cq_mask;
+        for (;;) {
+            uint32_t count  = 0;
+            size_t   rbytes = 0;
+            size_t   rstr   = 0;
+            int32_t  seq    = 0;
+            uint8_t * dst   = nullptr;
+            {
+                std::unique_lock<std::mutex> lk(reap_mtx);
+                reap_cv.wait(lk, [&] { return reap_stop || async_busy.load(std::memory_order_acquire); });
+                if (reap_stop && !async_busy.load(std::memory_order_acquire)) {
+                    break;
+                }
+                count  = async_count;
+                rbytes = async_rbytes;
+                rstr   = async_rstr;
+                seq    = async_cur_seq;
+                dst    = async_cur_dst;
+            }
+
+            uint32_t tail = *bg_sq_tail;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t slot = tail & smask;
+                struct io_uring_sqe * sqe = &bg_sqes[slot];
+                std::memset(sqe, 0, sizeof(*sqe));
+                if (bg_fixed_buf) {
+                    sqe->opcode    = IORING_OP_READ_FIXED;
+                    sqe->buf_index = 0;
+                } else {
+                    sqe->opcode    = IORING_OP_READ;
+                }
+                sqe->flags     = bg_fixed_fd ? IOSQE_FIXED_FILE : 0;
+                sqe->fd        = bg_fixed_fd ? 0 : fd;
+                sqe->off       = (uint64_t) (base_offs + (size_t) bg_rows[i] * rstr);
+                sqe->addr      = (uint64_t) (uintptr_t) (dst + i * rbytes);
+                sqe->len       = (uint32_t) rbytes;
+                sqe->user_data = i;
+                bg_sq_arr[slot] = slot;
+                tail++;
+            }
+            __atomic_store_n(bg_sq_tail, tail, __ATOMIC_RELEASE);
+
+            uint32_t to_submit = count;
+            uint32_t completed = 0;
+            bool io_ok = true;
+            while (completed < count) {
+                long ret = syscall(SYS_io_uring_enter, bg_ring_fd, to_submit, count - completed,
+                                   IORING_ENTER_GETEVENTS, NULL, 0);
+                if (ret < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    io_ok = false;
+                    break;
+                }
+                if ((uint32_t) ret < to_submit) {
+                    to_submit -= (uint32_t) ret;
+                } else {
+                    to_submit = 0;
+                }
+                uint32_t head  = *bg_cq_head;
+                uint32_t ctail = __atomic_load_n(bg_cq_tail, __ATOMIC_ACQUIRE);
+                while (head != ctail) {
+                    const struct io_uring_cqe & cqe = bg_cqes[head & cmask];
+                    if (cqe.res != (int32_t) rbytes) {
+                        const size_t idx_i = (size_t) cqe.user_data;
+                        const size_t got   = cqe.res > 0 ? (size_t) cqe.res : 0;
+                        (void) pread_row(dst + idx_i * rbytes, rbytes, rstr, bg_rows[idx_i], got);
+                    }
+                    head++;
+                    completed++;
+                }
+                __atomic_store_n(bg_cq_head, head, __ATOMIC_RELEASE);
+            }
+            if (!io_ok) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    (void) pread_row(dst + i * rbytes, rbytes, rstr, bg_rows[i]);
+                }
+            }
+
+            std::atomic_thread_fence(std::memory_order_release);
+            int32_t * hdr = (int32_t *) async_base;
+            __atomic_store_n(&hdr[1], seq, __ATOMIC_RELEASE);
+
+            bool notify = false;
+            {
+                std::lock_guard<std::mutex> lk(reap_mtx);
+                async_busy.store(false, std::memory_order_release);
+                notify = async_waiters.load(std::memory_order_relaxed) > 0;
+            }
+            if (notify) {
+                done_cv.notify_all();
+            }
+        }
+
+        cleanup_bg();
+    }
+
     bool init_async(void * mapped_host_buf, size_t buf_size) {
         if (!valid() || mapped_host_buf == nullptr ||
                 ((uintptr_t) mapped_host_buf % 64) != 0 ||
@@ -879,6 +1107,27 @@ struct nano_file_row_reader::impl {
             return true;
         }
         std::memset(mapped_host_buf, 0, nano_file_row_reader::ASYNC_HEADER_BYTES);
+        {
+            async_base   = mapped_host_buf;
+            async_sz     = buf_size;
+            reap_stop    = false;
+            bg_init_done = false;
+            bg_init_ok   = false;
+            reap_thread  = std::thread(&impl::bg_io_loop, this);
+            {
+                std::unique_lock<std::mutex> lk(reap_mtx);
+                done_cv.wait(lk, [&] { return bg_init_done; });
+            }
+            if (bg_init_ok) {
+                bg_submit_mode = true;
+                return true;
+            }
+            if (reap_thread.joinable()) {
+                reap_thread.join();
+            }
+            async_base = nullptr;
+            async_sz   = 0;
+        }
 #if defined(SYS_io_uring_register)
         if (!fixed_buf) {
             struct iovec iov = { mapped_host_buf, buf_size };
@@ -903,7 +1152,9 @@ struct nano_file_row_reader::impl {
             return;
         }
         std::unique_lock<std::mutex> lk(reap_mtx);
+        async_waiters.fetch_add(1, std::memory_order_relaxed);
         done_cv.wait(lk, [&] { return !async_busy.load(std::memory_order_acquire); });
+        async_waiters.fetch_sub(1, std::memory_order_relaxed);
     }
 
     bool submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
@@ -911,9 +1162,10 @@ struct nano_file_row_reader::impl {
                 n_rows > RING_ENTRIES || n_rows * row_bytes > nano_file_row_reader::ASYNC_SLOT_BYTES) {
             return false;
         }
-        wait_async();
 
         std::lock_guard<std::mutex> lock(mtx);
+        wait_async();
+
         const int32_t seq = ++async_seq;
         const size_t slot_off = nano_file_row_reader::ASYNC_HEADER_BYTES +
                 ((seq & 1) ? nano_file_row_reader::ASYNC_SLOT_BYTES : 0);
@@ -926,6 +1178,23 @@ struct nano_file_row_reader::impl {
             std::this_thread::yield();
         }
         __atomic_store_n(&hdr[0], seq, __ATOMIC_RELEASE);
+
+        if (bg_submit_mode) {
+            const uint32_t count = (uint32_t) n_rows;
+            std::memcpy(bg_rows, rows, (size_t) count * sizeof(int32_t));
+            {
+                std::lock_guard<std::mutex> lk(reap_mtx);
+                async_total   = count;
+                async_count   = count;
+                async_rbytes  = row_bytes;
+                async_rstr    = row_stride;
+                async_cur_seq = seq;
+                async_cur_dst = dst;
+                async_busy.store(true, std::memory_order_release);
+            }
+            reap_cv.notify_one();
+            return true;
+        }
 
         const uint32_t smask = *sq_mask;
         const uint32_t count = (uint32_t) n_rows;

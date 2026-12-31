@@ -316,6 +316,26 @@ static void check_row_reader(testing & t, const std::filesystem::path & path) {
         __atomic_store_n(&hdr[2], seq_b, __ATOMIC_RELEASE);
         cur_seq = seq_b;
     }
+
+    // 4. Interleaved submit_async immediately followed by synchronous read_rows (no manual wait_bell first).
+    std::vector<int32_t> async_rows(rows_scattered.size());
+    std::vector<int32_t> sync_rows(rows_scattered.size());
+    for (size_t i = 0; i < async_rows.size(); ++i) {
+        async_rows[i] = 610 + (int32_t) i * 7;
+        sync_rows[i]  = 820 + (int32_t) i * 11;
+    }
+    const int32_t seq_mix = cur_seq + 1;
+    t.assert_true("submit_async before sync read_rows", reader.submit_async(row_bytes, row_stride, async_rows.data(), async_rows.size()));
+    std::vector<uint8_t> sync_mix(sync_rows.size() * row_bytes);
+    t.assert_true("sync read_rows after submit_async",
+                  reader.read_rows(sync_mix.data(), row_bytes, row_stride, sync_rows.data(), sync_rows.size()));
+    t.assert_true("async slot completed before read_rows returned", __atomic_load_n(&hdr[1], __ATOMIC_ACQUIRE) >= seq_mix);
+    t.assert_true("async slot payload parity after sync read_rows", check_slot(seq_mix, async_rows));
+    for (size_t i = 0; i < sync_rows.size(); ++i) {
+        const size_t off = base_offs + (size_t) sync_rows[i] * row_stride;
+        t.assert_true("sync read_rows interleaved payload parity", matches(sync_mix.data() + i * row_bytes, off, row_bytes));
+    }
+    __atomic_store_n(&hdr[2], seq_mix, __ATOMIC_RELEASE);
 }
 
 int main() {

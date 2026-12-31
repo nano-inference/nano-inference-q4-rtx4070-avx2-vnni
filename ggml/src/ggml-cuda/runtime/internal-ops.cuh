@@ -42,6 +42,7 @@ struct ggml_cuda_internal_async {
     std::atomic<int64_t>                       t_arm{0};                    // when the last graph was queued, in us
     std::atomic<bool>                          sleeping{false};
     std::atomic<bool>                          stop{false};
+    std::atomic<int>                           n_waiters{0};
     std::mutex                                 mtx;
     std::condition_variable                    cv;
     std::thread                                poller;
@@ -61,8 +62,9 @@ void ggml_cuda_internal_async_join(ggml_backend_cuda_context & ctx, const ggml_t
 // true if the node reads the result of a side op that did not join yet
 bool ggml_cuda_internal_async_reads(const ggml_backend_cuda_context & ctx, const ggml_tensor * node);
 
-// before the backend waits for its stream: call the functions of the host calls of the stream, until it is idle
-void ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx);
+// before the backend waits for its stream: call the functions of the host calls of the stream, until it is idle;
+// returns true if the caller's stream has already been synchronized
+bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx);
 
 // before a graph is queued: the thread that calls the functions of the host calls polls their doorbells
 void ggml_cuda_internal_async_arm(ggml_backend_cuda_context & ctx);
