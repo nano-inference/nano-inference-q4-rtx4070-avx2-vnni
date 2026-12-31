@@ -1,10 +1,10 @@
 # Speculative Decoding (DFlash2)
 
-Nano Inference implements speculative decoding exclusively with **DFlash2** (`draft-dflash2`, `common/speculative/speculative.cpp`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`).
+Nano Inference implements speculative decoding with **`DFlash2`** (`draft-dflash2`, `common/speculative/speculative.cpp`, `src/models/dflash2.cpp`, `ggml/src/ggml-cuda/speculative/dflash2-ops.cu`) and an optional zero-VRAM O(1) hash-chain verbatim lookup (`context-copy`, `COMMON_SPECULATIVE_TYPE_CONTEXT_COPY`) that can be chained ahead of `draft-dflash2`.
 
 The **official drafter** of Nano Inference is **`DFlash v9 Q4_K`** (`dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`, `general.name = Hf_Dflash2_V9`, `291.2 MiB` GGUF, tensor types `F32`/`Q4_K`/`Q8_0`, `block_size = 8`, `5` layers, `SWA = 2048`, `selector_rank = 256`, `selector_top_k = 16`). **`DFlash v9 Q8_0`** (`dflash-v9-Qwen4-35B-A3B-Q8_0-attn.gguf`, `411.2 MiB`) is an optional higher-VRAM variant (`+2.5%` decode throughput at `+116 MiB` peak VRAM). Base `DFlash` (`Hf_Dflash2`) remains loadable as a compatible DFlash2 GGUF, but is superseded by `v9`.
 
-No other drafters (`draft-simple`, `eagle3`, `dspark`, `lilicorr`, `mtp`, or `ngram-*`) are compiled in. Passing an unknown `--spec-type` value fails initialization, and initializing `draft-dflash2` against a non-DFlash2 draft GGUF asserts/fails.
+No other drafters (`draft-simple`, `eagle3`, `dspark`, `lilicorr`, `mtp`, or `ngram-*`) are compiled in (`common_speculative_all_types_str()` returns `"none,context-copy,draft-dflash2"`). Passing an unknown `--spec-type` value fails initialization, and initializing `draft-dflash2` against a non-DFlash2 draft GGUF asserts/fails.
 
 ## How DFlash2 Works
 
@@ -35,7 +35,9 @@ When `-md` points to a DFlash2 GGUF, `--spec-type draft-dflash2`, `--spec-draft-
 
 | Option | Env Var | Default / Notes |
 |---|---|---|
-| `--spec-type TYPE` | `NANO_ARG_SPEC_TYPE` | `none` or `draft-dflash2` (auto-selected when `-md` points to a DFlash2 GGUF). |
+| `--spec-type TYPE` | `NANO_ARG_SPEC_TYPE` | `none`, `context-copy`, `draft-dflash2`, or `context-copy,draft-dflash2` (auto-selected as `draft-dflash2` when `-md` points to a DFlash2 GGUF). |
+| `--spec-context-copy-min-match N` | `NANO_ARG_SPEC_CONTEXT_COPY_MIN_MATCH` | Minimum matching suffix length for `context-copy` lookup (default: `15`, min: `5`). |
+| `--spec-context-copy-n-max N` | `NANO_ARG_SPEC_CONTEXT_COPY_N_MAX` | Maximum tokens drafted per `context-copy` round (default: `7`, range: `1..64`; `<= 7` reuses cached `2..8` target CUDA graphs). |
 | `-md, --spec-draft-model FNAME` | `NANO_ARG_SPEC_DRAFT_MODEL` | Path to the DFlash2 draft GGUF (official: `dflash-v9-Qwen4-35B-A3B-Q4_K-attn.gguf`). |
 | `--spec-draft-n-max N` | `NANO_ARG_SPEC_DRAFT_N_MAX` | Max draft tokens per round (default: `7`, matching `DFlash v9`'s 8-token block; clamped to `block_size - 1`). |
 | `--spec-draft-n-min N` | `NANO_ARG_SPEC_DRAFT_N_MIN` | Minimum draft tokens per round (default: `0`). |
@@ -119,6 +121,21 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
 - **Per-workload deltas (all `10/10` positive):** `prose +3.02%`, `code +3.72%`, `math +1.30%`, `tool_call +3.46%`, `code_refactor +3.66%`, `code_bugfix +2.26%`, `json_inventory +1.90%`, `log_triage +4.53%`, `pt_prose +2.30%`, `pt_code +3.53%`.
 - **Kernel proof (`nsys --cuda-graph-trace=node`, `131072`):** `mul_mat_q_few` `gridX` shrunk from `15,520` (`57x`, `921.14 us/call`, target) to `8,192` (`160x`, **`494.10 us/call`**, drafter — **`1.86x` faster, `-427.04 us/call`**). Persistent weight VRAM delta is `0 MiB` (peak compute/alignment delta `+2..4 MiB`).
 - **Host contention note:** On the second benchmark pass, transient external host memory/CPU spikes hit `P1_A_0/65536` (`swap 1.2-1.8 GiB`), `P2_B_A2` (`swap 1.6 GiB`, `189.29 tok/s` while `B1/B2 = 239.05/238.97` vs clean `A1 = 232.39`), and `P2_C_B1` (`112.3 W`, `121.24 tok/s`); clean `swap = 0` runs across both passes match within `0.2%`.
+
+#### `context-copy` — O(1) 5-Token Hash-Chain Context-Copy Lookup (`COMMON_SPECULATIVE_TYPE_CONTEXT_COPY`, `BIB-041`) — **APPLIED (opt-in via `--spec-type context-copy,draft-dflash2`)**
+
+- **Design vs rejected `EXP-01`:** Unlike `EXP-01` (blind `>= 5`-token suffix automaton matching), `context-copy` (`common/speculative/speculative.cpp`) uses an incremental O(1) newest-first 5-token hash chain (`BUCKET_BITS = 19`, `max_visits = 48`, rollback on prompt truncation), requires `min_match = 15` (`--spec-context-copy-min-match`), and applies a second-best agreement rule (abstain when `second_len >= 8`, `best_len < 2 * second_len`, and the next token disagrees). Drafts are capped at `n_max = 7` (`--spec-context-copy-n-max`) to reuse cached `2..8` target CUDA graphs, clear `result_q` for exact lossless target verification, and skip `draft-dflash2::draft()` on hit while `process()` keeps drafter SWA state in sync.
+- **Unit test (`test-context-copy`):** Exact parity against brute-force backward scan across `2,500` tokens (repeats, rollbacks, conversation switches), second-best agreement & `n_max` clamping, and `400,000`-token microbenchmark (`build = 5.56 ms`, `lookup = 0.08 us/round`, ALL PASS).
+- **Interleaved A-B-B-A (`-c 204800 -b 2048 -ub 2048 --moe-cache-mib 6880 --moe-cache-cpu-share 0.7 --cache-ram 0`, `NANO_SPEC_TAPE_TEXT=1`, `20/20` exact SHA-256 parity, `0/0` graph reallocs, `0` swap, `0` warnings):**
+
+| Suite | `draft-dflash2` (`tok/s`) | `context-copy,draft-dflash2` (`tok/s`) | Delta (`CI95`) | `tok/step` | `context-copy` triggers / acc | SHA Parity | Peak VRAM (`MiB`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Suite B (`refactor`, `bugfix`, `json`, `log`) | `241.61` | **`245.98`** | **`+1.81%`** (`[+1.18%, +2.43%]`) | `5.044 -> 5.185` | `68/458` rounds, `433/472` (`91.7%`), mean len `7.37`, `dur_g = 0.584 ms` | `8/8` | `11,785 -> 11,785` |
+| Suite A (`prose`, `code`, `math`, `tool_call`) | `193.49` | `192.66` | `-0.43%` (`[-1.05%, +0.33%]`) | `2.702 -> 2.705` | `1/810` rounds, `4/7` (`57.1%`), `dur_g = 0.501 ms` | `8/8` | `11,611 -> 11,611` |
+| Suite C (`pt_prose`, `pt_code`) | `186.31` | `183.82` | `-1.34%` (`[-3.09%, -0.05%]`) | `2.695 -> 2.695` | `0/434` rounds, `dur_g = 0.367 ms` | `4/4` | `11,607 -> 11,607` |
+
+- **Suite B per-workload deltas (`4/4` positive):** `code_refactor +2.29%` (`219.54 -> 224.56`), `code_bugfix +2.94%` (`268.03 -> 275.90`), `json_inventory +1.55%` (`233.74 -> 237.36`), `log_triage +0.52%` (`250.55 -> 251.85`).
+- **Disposition:** Kept **opt-in** via `--spec-type context-copy,draft-dflash2` (default remains `draft-dflash2`). On verbatim code-edit prompts it delivers a clean `+1.81%` (`+0 MiB` VRAM, `91.7%` acceptance, `7.37` mean len); on non-copy prose/pt-BR workloads it triggers `0-1` times and adds only `~0.37-0.50 ms` of total host lookup time across the suite.
 
 ### Evaluated and Rejected Experiments
 

@@ -2392,6 +2392,30 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT"));
 
     add_opt(common_arg(
+        {"--spec-context-copy-min-match"}, "N",
+        string_format("minimum matching suffix length for context-copy speculative lookup (default: %d)",
+            params.speculative.context_copy.min_match),
+        [](common_params & params, int value) {
+            if (value < 5) {
+                throw std::invalid_argument("invalid value for --spec-context-copy-min-match (expected >= 5)");
+            }
+            params.speculative.context_copy.min_match = value;
+        }
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_CONTEXT_COPY_MIN_MATCH"));
+
+    add_opt(common_arg(
+        {"--spec-context-copy-n-max"}, "N",
+        string_format("maximum tokens drafted per context-copy lookup round (default: %d)",
+            params.speculative.context_copy.n_max),
+        [](common_params & params, int value) {
+            if (value < 1 || value > 64) {
+                throw std::invalid_argument("invalid value for --spec-context-copy-n-max (expected 1..64)");
+            }
+            params.speculative.context_copy.n_max = value;
+        }
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_CONTEXT_COPY_N_MAX"));
+
+    add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
         {"--no-spec-draft-backend-sampling"},
         string_format("offload draft sampling to the backend (default: %s)",

@@ -123,6 +123,7 @@ Operational notes:
 - `-lm dio -lzm off` loads shard 1 (dense weights + `~20.4 GiB` pinned `CUDA_Host` MoE experts) via `O_DIRECT` while keeping the `10.73 GiB` `IQ4_NL` PLE shard `MAP_SHARED` file-backed for async `io_uring` fetches behind Layer 0.
 - `--moe-cache-mib 7530 --moe-cache-cpu-share 0.7` pairs `7,530 MiB` of dedicated VRAM cache with `~553 MiB` of borrowed prefill compute buffer during decode (`~8,083 MiB` total) and keeps CPU miss execution on 6 P-cores (`-t 6`).
 - For long-prompt / heavy-prefill workloads, `-b 2048 -ub 2048 --moe-cache-mib 6880` unlocks `~1,374 tok/s` (`3.24x`) prefill throughput via inline `layer_inp_dev` scatter, side-stream batched D2D, and zero-bloat 3-stream HtoD/compute pipelining (`DEF-074`) while staying within the 12 GiB VRAM ceiling (lower to `--moe-cache-mib 6820` for extra headroom near 200k context).
+- For verbatim code-edit workloads, `--spec-type context-copy,draft-dflash2` enables an opt-in zero-VRAM O(1) 5-token hash-chain copy lookup chained ahead of `DFlash v9 Q4_K` (`+0 MiB` VRAM, `91.7%` acceptance, `+1.81%` on Suite B with `20/20` exact SHA-256 parity).
 - Default listen address is `http://127.0.0.1:9931`; pass `--host` / `--port` / `--api-key` to configure exposure.
 
 ### 3. Verify Build and Kernels

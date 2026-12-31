@@ -27,17 +27,46 @@
 
 static const std::map<std::string, common_speculative_type> common_speculative_type_from_name_map = {
     {"none",          COMMON_SPECULATIVE_TYPE_NONE},
+    {"context-copy",  COMMON_SPECULATIVE_TYPE_CONTEXT_COPY},
     {"draft-dflash2", COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2},
 };
 
 using common_speculative_draft_params_vec = std::vector<common_speculative_draft_params>;
 
-// DFlash2 drafter: injects target hidden features into draft KV cache and walks the selector lattice
-struct common_speculative_impl_dflash2 {
-    const common_speculative_type type = COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2;
+struct common_speculative_impl {
+    const common_speculative_type type;
     const uint32_t n_seq;
     int32_t n_max;
 
+    // stats
+    size_t n_call_begin  = 0;
+    size_t n_call_draft  = 0;
+    size_t n_call_accept = 0;
+    size_t n_gen_drafts  = 0;
+    size_t n_gen_tokens  = 0;
+    size_t n_acc_drafts  = 0;
+    size_t n_acc_tokens  = 0;
+    std::vector<size_t> n_acc_tokens_per_pos;
+
+    int64_t t_begin_us  = 0;
+    int64_t t_draft_us  = 0;
+    int64_t t_accept_us = 0;
+
+    common_speculative_impl(common_speculative_type type, uint32_t n_seq, int32_t n_max)
+        : type(type), n_seq(n_seq), n_max(n_max) {}
+
+    virtual ~common_speculative_impl() = default;
+
+    virtual void begin(nano_seq_id seq_id, const nano_tokens & prompt) = 0;
+    virtual bool process(const common_batch & /*batch*/) { return true; }
+    virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
+    virtual void accept(nano_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) {}
+    virtual bool get_state(nano_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) { return false; }
+    virtual void set_state(nano_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
+};
+
+// DFlash2 drafter: injects target hidden features into draft KV cache and walks the selector lattice
+struct common_speculative_impl_dflash2 final : public common_speculative_impl {
     common_params_speculative_draft params;
 
     common_batch batch;
@@ -61,23 +90,8 @@ struct common_speculative_impl_dflash2 {
     std::vector<std::mt19937> rng;
     std::vector<int64_t>      seed;
 
-    // stats
-    size_t n_call_begin  = 0;
-    size_t n_call_draft  = 0;
-    size_t n_call_accept = 0;
-    size_t n_gen_drafts  = 0;
-    size_t n_gen_tokens  = 0;
-    size_t n_acc_drafts  = 0;
-    size_t n_acc_tokens  = 0;
-    std::vector<size_t> n_acc_tokens_per_pos;
-
-    int64_t t_begin_us  = 0;
-    int64_t t_draft_us  = 0;
-    int64_t t_accept_us = 0;
-
     common_speculative_impl_dflash2(const common_params_speculative & spec_params, uint32_t n_seq)
-        : n_seq(n_seq)
-        , n_max(spec_params.draft.n_max)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2, n_seq, spec_params.draft.n_max)
         , params(spec_params.draft)
     {
         auto * ctx_tgt = this->params.ctx_tgt;
@@ -182,7 +196,7 @@ struct common_speculative_impl_dflash2 {
         nano_set_causal_attn(ctx_dft, causal_attn);
     }
 
-    void begin(nano_seq_id seq_id, const nano_tokens & prompt) {
+    void begin(nano_seq_id seq_id, const nano_tokens & prompt) override {
         if (seq_id < 0 || seq_id >= (nano_seq_id) n_seq) {
             return;
         }
@@ -199,7 +213,7 @@ struct common_speculative_impl_dflash2 {
         }
     }
 
-    bool process(const common_batch & batch_in) {
+    bool process(const common_batch & batch_in) override {
         if (batch_in.size() <= 0 || !batch_in.has_token()) {
             return true;
         }
@@ -294,7 +308,7 @@ struct common_speculative_impl_dflash2 {
         return true;
     }
 
-    void draft(common_speculative_draft_params_vec & dparams) {
+    void draft(common_speculative_draft_params_vec & dparams) override {
         auto * ctx_dft = params.ctx_dft;
         batch.clear();
 
@@ -407,9 +421,212 @@ struct common_speculative_impl_dflash2 {
     }
 };
 
+// O(1) incremental 5-token hash-chain lookup for verbatim context copying beside a neural drafter.
+// Walks newest-first so recent occurrences win ties; rolls back cleanly on prompt truncation.
+struct common_speculative_impl_context_copy final : public common_speculative_impl {
+    static constexpr int32_t  KEY_LEN        = 5;
+    static constexpr int32_t  MAX_MATCH_SCAN = 128;
+    static constexpr int32_t  AGREE_MIN_LEN  = 8;
+    static constexpr uint32_t BUCKET_BITS    = 19;
+    static constexpr uint32_t BUCKET_SIZE    = 1u << BUCKET_BITS;
+    static constexpr uint32_t BUCKET_MASK    = BUCKET_SIZE - 1u;
+
+    static uint64_t hash5(nano_token t0, nano_token t1, nano_token t2, nano_token t3, nano_token t4) {
+        uint64_t h = (uint64_t) (uint32_t) t0 * 0x9e3779b97f4a7c15ULL;
+        h ^= (uint64_t) (uint32_t) t1 * 0xbf58476d1ce4e5b9ULL;
+        h ^= (uint64_t) (uint32_t) t2 * 0x94d049bb133111ebULL;
+        h ^= (uint64_t) (uint32_t) t3 * 0x9e3779b97f4a7c15ULL + (h >> 17) + (h << 11);
+        h ^= (uint64_t) (uint32_t) t4 * 0xbf58476d1ce4e5b9ULL + (h >> 23) + (h << 7);
+        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+        return h ^ (h >> 31);
+    }
+
+    struct seq_index {
+        std::vector<nano_token> tokens;
+        std::vector<int32_t>    prev;
+        std::vector<int32_t>    buckets;
+
+        void push_token(nano_token t) {
+            if (buckets.empty()) {
+                buckets.assign(BUCKET_SIZE, -1);
+            }
+            const int32_t pos = (int32_t) tokens.size();
+            tokens.push_back(t);
+            if (pos >= KEY_LEN - 1) {
+                const uint32_t b = (uint32_t) (hash5(
+                    tokens[(size_t) (pos - 4)],
+                    tokens[(size_t) (pos - 3)],
+                    tokens[(size_t) (pos - 2)],
+                    tokens[(size_t) (pos - 1)],
+                    tokens[(size_t) pos]) & BUCKET_MASK);
+                prev.push_back(buckets[b]);
+                buckets[b] = pos;
+            } else {
+                prev.push_back(-1);
+            }
+        }
+
+        void rollback(size_t new_len) {
+            while (tokens.size() > new_len) {
+                const int32_t pos = (int32_t) tokens.size() - 1;
+                if (pos >= KEY_LEN - 1 && !buckets.empty()) {
+                    const uint32_t b = (uint32_t) (hash5(
+                        tokens[(size_t) (pos - 4)],
+                        tokens[(size_t) (pos - 3)],
+                        tokens[(size_t) (pos - 2)],
+                        tokens[(size_t) (pos - 1)],
+                        tokens[(size_t) pos]) & BUCKET_MASK);
+                    buckets[b] = prev[(size_t) pos];
+                }
+                tokens.pop_back();
+                prev.pop_back();
+            }
+        }
+
+        void sync_exact(const nano_tokens & hist) {
+            const size_t n_common_max = std::min(tokens.size(), hist.size());
+            size_t keep = 0;
+            while (keep < n_common_max && tokens[keep] == hist[keep]) {
+                ++keep;
+            }
+            if (keep < tokens.size()) {
+                rollback(keep);
+            }
+            for (size_t i = keep; i < hist.size(); ++i) {
+                push_token(hist[i]);
+            }
+        }
+
+        void sync_fast(const nano_tokens & hist) {
+            const size_t cur = tokens.size();
+            const bool prefix_ok = cur <= hist.size() && (
+                cur == 0 || (
+                    tokens.front() == hist.front() &&
+                    tokens.back() == hist[cur - 1] &&
+                    (cur < 8 || tokens[cur / 2] == hist[cur / 2])
+                )
+            );
+            if (!prefix_ok) {
+                sync_exact(hist);
+                return;
+            }
+            for (size_t i = cur; i < hist.size(); ++i) {
+                push_token(hist[i]);
+            }
+        }
+    };
+
+    int32_t min_match  = 15;
+    int32_t max_visits = 48;
+    std::vector<seq_index> seqs;
+
+    common_speculative_impl_context_copy(const common_params_speculative & params, uint32_t n_seq)
+        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_CONTEXT_COPY, n_seq, params.context_copy.n_max)
+        , min_match(params.context_copy.min_match)
+        , max_visits(params.context_copy.max_visits)
+        , seqs(n_seq) {}
+
+    void begin(nano_seq_id seq_id, const nano_tokens & prompt) override {
+        if (seq_id >= 0 && seq_id < (nano_seq_id) n_seq) {
+            seqs[(size_t) seq_id].sync_exact(prompt);
+        }
+    }
+
+    bool process(const common_batch & /*batch*/) override {
+        return true;
+    }
+
+    void draft(common_speculative_draft_params_vec & dparams) override {
+        for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) n_seq; ++seq_id) {
+            auto & dp = dparams[(size_t) seq_id];
+            if (!dp.drafting || dp.prompt == nullptr) {
+                continue;
+            }
+            auto & s = seqs[(size_t) seq_id];
+            s.sync_fast(*dp.prompt);
+
+            const int32_t H = (int32_t) s.tokens.size();
+            const int32_t n_limit = dp.n_max > 0 ? std::min(n_max, dp.n_max) : n_max;
+            if (H < KEY_LEN - 1 || n_limit <= 0 || s.buckets.empty()) {
+                continue;
+            }
+
+            auto tok_at = [&](int32_t idx) -> nano_token {
+                return idx < H ? s.tokens[(size_t) idx] : dp.id_last;
+            };
+
+            const uint32_t b = (uint32_t) (hash5(
+                tok_at(H - 4), tok_at(H - 3), tok_at(H - 2), tok_at(H - 1), dp.id_last) & BUCKET_MASK);
+
+            int32_t best_len   = 0;
+            int32_t best_pos   = -1;
+            int32_t second_len = 0;
+            int32_t second_pos = -1;
+
+            int32_t p = s.buckets[b];
+            for (int32_t visits = 0; p >= KEY_LEN - 1 && visits < max_visits; p = s.prev[(size_t) p], ++visits) {
+                if (p >= H) {
+                    continue;
+                }
+                bool match5 = true;
+                for (int32_t k = 0; k < KEY_LEN; ++k) {
+                    if (s.tokens[(size_t) (p - 4 + k)] != tok_at(H - 4 + k)) {
+                        match5 = false;
+                        break;
+                    }
+                }
+                if (!match5) {
+                    continue;
+                }
+                int32_t len = KEY_LEN;
+                while (len < MAX_MATCH_SCAN && p - len >= 0 && H - len >= 0 &&
+                       s.tokens[(size_t) (p - len)] == tok_at(H - len)) {
+                    ++len;
+                }
+                if (len > best_len) {
+                    second_len = best_len;
+                    second_pos = best_pos;
+                    best_len   = len;
+                    best_pos   = p;
+                } else if (len > second_len) {
+                    second_len = len;
+                    second_pos = p;
+                }
+            }
+
+            if (best_len < min_match || best_pos < 0) {
+                continue;
+            }
+            if (second_len >= AGREE_MIN_LEN && best_len < 2 * second_len &&
+                second_pos >= 0 && tok_at(second_pos + 1) != tok_at(best_pos + 1)) {
+                continue;
+            }
+
+            const int32_t n_copy = std::min<int32_t>(n_limit, H - best_pos);
+            if (n_copy <= 0) {
+                continue;
+            }
+            auto & result = *dp.result;
+            result.reserve((size_t) n_copy);
+            for (int32_t i = 0; i < n_copy; ++i) {
+                result.push_back(tok_at(best_pos + 1 + i));
+            }
+            if (dp.result_q != nullptr) {
+                dp.result_q->clear();
+            }
+        }
+    }
+
+    void accept(nano_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {
+        // synced incrementally from *dp.prompt on the next begin()/draft()
+    }
+};
+
 struct common_speculative {
     common_speculative_draft_params_vec dparams;
-    std::unique_ptr<common_speculative_impl_dflash2> impl;
+    std::vector<std::unique_ptr<common_speculative_impl>> impls;
+    std::vector<common_speculative_impl *> impl_last;
     std::vector<double> synth_probs;
 };
 
@@ -425,12 +642,13 @@ std::string common_speculative_type_name_str(const std::vector<common_speculativ
 }
 
 const char * common_speculative_all_types_str() {
-    return "none,draft-dflash2";
+    return "none,context-copy,draft-dflash2";
 }
 
 std::string common_speculative_type_to_str(common_speculative_type type) {
     switch (type) {
         case COMMON_SPECULATIVE_TYPE_NONE:          return "none";
+        case COMMON_SPECULATIVE_TYPE_CONTEXT_COPY:  return "context-copy";
         case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2: return "draft-dflash2";
         default:                                    return "unknown";
     }
@@ -466,17 +684,44 @@ std::vector<common_speculative_type> common_speculative_types_from_gguf(const st
     return {};
 }
 
-int32_t common_speculative_n_max(const common_params_speculative * spec) {
-    for (const auto type : spec->types) {
-        if (type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2) {
-            return std::max(0, spec->draft.n_max);
+static uint32_t common_get_enabled_speculative_configs(const std::vector<common_speculative_type> & configs) {
+    uint32_t result = 0;
+    for (const auto type : configs) {
+        if (type == COMMON_SPECULATIVE_TYPE_NONE) {
+            result = 0;
+        } else {
+            result |= (1u << type);
         }
     }
-    return 0;
+    return result;
+}
+
+int32_t common_speculative_n_max(const common_params_speculative * spec) {
+    int32_t n_max = 0;
+    for (const auto type : spec->types) {
+        switch (type) {
+            case COMMON_SPECULATIVE_TYPE_CONTEXT_COPY:
+                n_max = std::max(n_max, std::max(0, spec->context_copy.n_max));
+                break;
+            case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2:
+                n_max = std::max(n_max, std::max(0, spec->draft.n_max));
+                break;
+            default:
+                break;
+        }
+    }
+    return n_max;
 }
 
 int32_t common_speculative_n_max(const common_speculative * spec) {
-    return (spec && spec->impl) ? std::max(0, spec->impl->n_max) : 0;
+    if (!spec) {
+        return 0;
+    }
+    int32_t n_max = 0;
+    for (const auto & impl : spec->impls) {
+        n_max = std::max(n_max, std::max(0, impl->n_max));
+    }
+    return n_max;
 }
 
 std::vector<double> common_speculative_synth_rates_resolve(const common_params_speculative * spec, int32_t n_max) {
@@ -657,16 +902,28 @@ common_speculative_output_limits common_speculative_get_output_limits(
 }
 
 common_speculative * common_speculative_init(common_params_speculative & params, uint32_t n_seq) {
-    const bool enabled = std::find(params.types.begin(), params.types.end(),
-            COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2) != params.types.end();
-    if (!enabled || params.draft.ctx_dft == nullptr) {
+    static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 3);
+
+    const uint32_t enabled_configs = common_get_enabled_speculative_configs(params.types);
+    std::vector<std::unique_ptr<common_speculative_impl>> impls;
+
+    // context-copy runs before draft-dflash2 so strong verbatim matches skip GPU drafting
+    if (enabled_configs & (1u << COMMON_SPECULATIVE_TYPE_CONTEXT_COPY)) {
+        impls.push_back(std::make_unique<common_speculative_impl_context_copy>(params, n_seq));
+    }
+    if (params.draft.ctx_dft != nullptr && (enabled_configs & (1u << COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2))) {
+        impls.push_back(std::make_unique<common_speculative_impl_dflash2>(params, n_seq));
+    }
+
+    if (impls.empty()) {
+        SPC_TRC("%s", "no implementations specified for speculative decoding\n");
         return nullptr;
     }
 
-    auto impl = std::make_unique<common_speculative_impl_dflash2>(params, n_seq);
     common_speculative_ptr result(new common_speculative {
         common_speculative_draft_params_vec(n_seq),
-        std::move(impl),
+        std::move(impls),
+        std::vector<common_speculative_impl *>(n_seq, nullptr),
         {},
     });
 
@@ -698,100 +955,179 @@ common_speculative_draft_params & common_speculative_get_draft_params(
 }
 
 void common_speculative_begin(common_speculative * spec, nano_seq_id seq_id, const nano_tokens & prompt) {
-    if (spec && spec->impl) {
-        common_time_meas tm(spec->impl->t_begin_us, false);
-        spec->impl->begin(seq_id, prompt);
-        spec->impl->n_call_begin++;
+    if (!spec) {
+        return;
+    }
+    for (auto & impl : spec->impls) {
+        common_time_meas tm(impl->t_begin_us, false);
+        impl->begin(seq_id, prompt);
+        impl->n_call_begin++;
     }
 }
 
 bool common_speculative_process(common_speculative * spec, const common_batch & batch) {
-    return (spec && spec->impl) ? spec->impl->process(batch) : true;
+    if (!spec) {
+        return true;
+    }
+    bool ok = true;
+    for (auto & impl : spec->impls) {
+        ok = ok && impl->process(batch);
+    }
+    return ok;
 }
 
 void common_speculative_draft(common_speculative * spec) {
-    if (!spec || !spec->impl) {
+    if (!spec) {
         return;
     }
 
     auto & dparams = spec->dparams;
-    int n_drafting = 0;
-    for (auto & dp : dparams) {
-        GGML_ASSERT(!dp.drafting || dp.result->empty());
-        if (dp.drafting) {
-            n_drafting++;
+    {
+        int n_drafting = 0;
+        for (auto & dp : dparams) {
+            GGML_ASSERT(!dp.drafting || dp.result->empty());
+            if (dp.drafting) {
+                n_drafting++;
+            }
+        }
+        if (n_drafting == 0) {
+            return;
         }
     }
-    if (n_drafting == 0) {
-        return;
-    }
 
-    {
-        common_time_meas tm(spec->impl->t_draft_us, false);
-        spec->impl->draft(dparams);
-        spec->impl->n_call_draft++;
+    for (auto & impl : spec->impls) {
+        {
+            common_time_meas tm(impl->t_draft_us, false);
+            impl->draft(dparams);
+            impl->n_call_draft++;
+        }
+
+        int n_drafting = 0;
+        for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) dparams.size(); ++seq_id) {
+            auto & dp = dparams[seq_id];
+            if (!dp.drafting) {
+                continue;
+            }
+            auto & result = *dp.result;
+            if (!result.empty()) {
+                dp.drafting = false;
+                if (dp.n_max > 0 && (int) result.size() > dp.n_max) {
+                    result.resize(dp.n_max);
+                    if (dp.result_q && !dp.result_q->empty()) {
+                        dp.result_q->resize(dp.n_max);
+                    }
+                }
+                if (!result.empty()) {
+                    spec->impl_last[seq_id] = impl.get();
+                    impl->n_gen_drafts++;
+                    impl->n_gen_tokens += result.size();
+                }
+            }
+            if (dp.drafting) {
+                n_drafting++;
+            }
+        }
+
+        if (n_drafting == 0) {
+            break;
+        }
     }
 
     for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) dparams.size(); ++seq_id) {
         auto & dp = dparams[seq_id];
-        if (!dp.drafting) {
-            continue;
-        }
-        dp.drafting = false;
-        auto & result = *dp.result;
-        if (dp.n_max > 0 && (int) result.size() > dp.n_max) {
-            result.resize(dp.n_max);
-            if (dp.result_q && !dp.result_q->empty()) {
-                dp.result_q->resize(dp.n_max);
-            }
-        }
-        if (!result.empty()) {
-            spec->impl->n_gen_drafts++;
-            spec->impl->n_gen_tokens += result.size();
+        if (dp.drafting) {
+            dp.drafting = false;
+            spec->impl_last[seq_id] = nullptr;
         }
     }
 }
 
-void common_speculative_accept(common_speculative * spec, nano_seq_id /*seq_id*/, uint16_t n_accepted) {
-    if (!spec || !spec->impl) {
+void common_speculative_accept(common_speculative * spec, nano_seq_id seq_id, uint16_t n_accepted) {
+    if (!spec || seq_id < 0 || seq_id >= (nano_seq_id) spec->impl_last.size()) {
         return;
     }
-    auto & impl = *spec->impl;
-    common_time_meas tm(impl.t_accept_us, false);
-    if (impl.n_acc_tokens_per_pos.size() < n_accepted) {
-        impl.n_acc_tokens_per_pos.resize(n_accepted, 0);
+    common_speculative_impl * impl = spec->impl_last[seq_id];
+    if (impl == nullptr) {
+        return;
     }
-    for (size_t i = 0; i < n_accepted; ++i) {
-        impl.n_acc_tokens_per_pos[i]++;
+    {
+        common_time_meas tm(impl->t_accept_us, false);
+        if (impl->n_acc_tokens_per_pos.size() < n_accepted) {
+            impl->n_acc_tokens_per_pos.resize(n_accepted, 0);
+        }
+        for (size_t i = 0; i < n_accepted; ++i) {
+            impl->n_acc_tokens_per_pos[i]++;
+        }
+        if (n_accepted > 0) {
+            impl->n_acc_drafts++;
+            impl->n_acc_tokens += n_accepted;
+        }
+        impl->accept(seq_id, n_accepted, false);
+        impl->n_call_accept++;
     }
-    if (n_accepted > 0) {
-        impl.n_acc_drafts++;
-        impl.n_acc_tokens += n_accepted;
+
+    for (auto & impl_other : spec->impls) {
+        if (impl_other.get() != impl) {
+            impl_other->accept(seq_id, n_accepted, true);
+        }
     }
-    impl.n_call_accept++;
 }
 
-bool common_speculative_get_state(common_speculative * /*spec*/, nano_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) {
+bool common_speculative_get_state(common_speculative * spec, nano_seq_id seq_id, std::vector<uint8_t> & data) {
+    if (!spec) {
+        return false;
+    }
+    for (auto & impl : spec->impls) {
+        if (impl->get_state(seq_id, data)) {
+            return true;
+        }
+    }
     return false;
 }
 
-void common_speculative_set_state(common_speculative * /*spec*/, nano_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {
+void common_speculative_set_state(common_speculative * spec, nano_seq_id seq_id, const std::vector<uint8_t> & data) {
+    if (!spec) {
+        return;
+    }
+    for (auto & impl : spec->impls) {
+        impl->set_state(seq_id, data);
+    }
 }
 
 void common_speculative_print_stats(const common_speculative * spec) {
-    if (!spec || !spec->impl) {
+    if (!spec) {
         return;
     }
-    const auto & impl = *spec->impl;
-    std::string str_stats;
-    if (impl.n_call_accept > 0) {
-        const double mean = 1.0 + (double) impl.n_acc_tokens / (double) impl.n_call_accept;
-        std::ostringstream oss;
-        oss << std::fixed << std::setprecision(2) << ", #mean acc len = " << mean;
-        str_stats = oss.str();
+    for (const auto & impl : spec->impls) {
+        std::string str_perf;
+        {
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(3) << impl->t_begin_us / 1000.0 << ", ";
+            oss << std::fixed << std::setprecision(3) << impl->t_draft_us / 1000.0 << ", ";
+            oss << std::fixed << std::setprecision(3) << impl->t_accept_us / 1000.0;
+            str_perf = ", dur(b,g,a) = " + oss.str() + " ms";
+        }
+
+        std::string str_stats;
+        if (impl->n_call_accept > 0) {
+            const double mean = 1.0 + (double) impl->n_acc_tokens / (double) impl->n_call_accept;
+            std::ostringstream tmp;
+            tmp << std::fixed << std::setprecision(3);
+            for (size_t i = 0; i < impl->n_acc_tokens_per_pos.size(); ++i) {
+                if (i > 0) {
+                    tmp << ", ";
+                }
+                tmp << (double) impl->n_acc_tokens_per_pos[i] / (double) impl->n_call_accept;
+            }
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(2) << mean;
+            str_stats = ", #mean acc len = " + oss.str() + ", #acc rate/pos = (" + tmp.str() + ")";
+        }
+
+        SPC_TRC("statistics %16s: #calls(b,g,a) = %4zu %6zu %6zu, #gen drafts = %6zu, #acc drafts = %5zu, #gen tokens = %6zu, #acc tokens = %5zu%s%s\n",
+                common_speculative_type_to_str(impl->type).c_str(),
+                impl->n_call_begin, impl->n_call_draft, impl->n_call_accept,
+                impl->n_gen_drafts, impl->n_acc_drafts, impl->n_gen_tokens, impl->n_acc_tokens,
+                str_stats.c_str(), str_perf.c_str());
     }
-    SPC_TRC("statistics draft-dflash2: #calls(b,g,a) = %4zu %6zu %6zu, #gen drafts = %6zu, #acc drafts = %5zu, #gen tokens = %6zu, #acc tokens = %5zu%s\n",
-            impl.n_call_begin, impl.n_call_draft, impl.n_call_accept,
-            impl.n_gen_drafts, impl.n_acc_drafts, impl.n_gen_tokens, impl.n_acc_tokens,
-            str_stats.c_str());
 }

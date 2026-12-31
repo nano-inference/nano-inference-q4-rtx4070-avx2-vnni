@@ -120,6 +120,7 @@ enum common_params_sampling_config : uint64_t {
 
 enum common_speculative_type {
     COMMON_SPECULATIVE_TYPE_NONE,           // no speculative decoding
+    COMMON_SPECULATIVE_TYPE_CONTEXT_COPY,   // O(1) 5-token hash-chain context copy lookup
     COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,  // DFlash2 speculative decoding (DFlash + selector)
     COMMON_SPECULATIVE_TYPE_COUNT           // number of types, unknown type
 };
@@ -300,6 +301,12 @@ struct common_params_speculative_draft {
     std::vector<nano_model_tensor_buft_override> tensor_buft_overrides;
 };
 
+struct common_params_speculative_context_copy {
+    int32_t n_max      = 7;   // max tokens drafted per copy round (<= 7 keeps 8-token fused delta-net replay)
+    int32_t min_match  = 15;  // minimum matching suffix length to override drafter
+    int32_t max_visits = 48;  // max chain entries walked per query
+};
+
 struct common_params_speculative {
     std::vector<enum common_speculative_type> types = { COMMON_SPECULATIVE_TYPE_NONE };
 
@@ -307,6 +314,8 @@ struct common_params_speculative {
     std::vector<double> synth_rates;
 
     common_params_speculative_draft draft;
+
+    common_params_speculative_context_copy context_copy;
 
     bool has_dft() const {
         return !draft.mparams.empty();
@@ -317,12 +326,16 @@ struct common_params_speculative {
     }
 
     uint32_t need_n_rs_seq() const {
+        uint32_t n_rs = 0;
         for (const auto t : types) {
+            if (t == COMMON_SPECULATIVE_TYPE_CONTEXT_COPY) {
+                n_rs = std::max<uint32_t>(n_rs, (uint32_t) std::max(0, context_copy.n_max));
+            }
             if (t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2) {
-                return (uint32_t) std::max(0, draft.n_max);
+                n_rs = std::max<uint32_t>(n_rs, (uint32_t) std::max(0, draft.n_max));
             }
         }
-        return 0;
+        return n_rs;
     }
 };
 

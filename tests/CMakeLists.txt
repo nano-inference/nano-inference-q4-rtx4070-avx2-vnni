@@ -136,3 +136,9 @@ nano_build_and_test(
     LINK nano-common vendor::hash
 )
 target_include_directories(test-prompt-cache PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR})
+
+nano_build_and_test(test-context-copy.cpp
+    LABEL behavior
+    LINK nano-common Threads::Threads)
+target_include_directories(test-context-copy PRIVATE
+    ${PROJECT_SOURCE_DIR})
