@@ -10,7 +10,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 
 | ID | Topic | Scope | Evidence |
 |---|---|---|---|
-| [BIB-001](bibliography/BIB-001.md) | Ada Lovelace (AD104, sm_89) and i5-12600K roofline model | cuda | ref, code, measured, derived |
+| [BIB-001](bibliography/BIB-001.md) | Ada Lovelace (AD104, sm_89) and i5-12600K roofline model | cuda | ref, web, code, measured, derived |
 | [BIB-002](bibliography/BIB-002.md) | FlashAttention tiled online softmax, GQA-8 Q8_0 PTX, and KV window | cuda | ref, code, measured |
 | [BIB-003](bibliography/BIB-003.md) | Gated DeltaNet linear attention, chunked WY recurrence, and F32 state | model | ref, code, measured |
 | [BIB-004](bibliography/BIB-004.md) | Sparse MoE routing and hybrid GPU/CPU expert caching | cuda | ref, code, measured |
