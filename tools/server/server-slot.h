@@ -193,6 +193,15 @@ struct server_slot {
         return true;
     }
 
+    bool prompt_restore(server_prompt_cache & prompt_cache, std::list<server_prompt_cache_state> & entry, int lcp_best) {
+        bool res = prompt_cache.restore(prompt, entry, lcp_best, ctx_tgt, ctx_dft, id);
+        if (!res) {
+            SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
+        }
+
+        return res;
+    }
+
     bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens) {
         bool res = prompt_cache.load(prompt, tokens, ctx_tgt, ctx_dft, id);
         if (!res) {

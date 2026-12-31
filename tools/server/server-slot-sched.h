@@ -126,6 +126,17 @@ struct server_prompt_cache {
     // true if load() can find a better starting point than `prompt`
     bool has_better(const server_prompt & prompt, const server_tokens & tokens_new) const;
 
+    // splice the best matching cached state out of `states` before saving an outgoing slot,
+    // so Marconi eviction in alloc() cannot evict the very entry the incoming task is about to load
+    std::list<server_prompt_cache_state> take_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp_best);
+
+    // restore a single-element list returned by take_better() into slot `id_slot`
+    // on failure, `entry` is kept intact so the caller can retry or return it via return_taken()
+    bool restore(server_prompt & prompt, std::list<server_prompt_cache_state> & entry, int lcp_best, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot);
+
+    // put an unrestored entry back into `states` if restore() failed
+    void return_taken(std::list<server_prompt_cache_state> & entry);
+
     // restore the result of find_better into the slot `id_slot`
     bool load(server_prompt & prompt, const server_tokens & tokens_new, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot);
 

@@ -525,9 +525,19 @@ void server_context_impl::update_prompt_cache(server_slot & slot, const server_t
 
     const int64_t t_start = ggml_time_us();
 
-    slot.prompt_save(*prompt_cache);
+    // take the best incoming match out first so Marconi eviction in prompt_save() cannot evict it
+    int lcp_best = 0;
+    auto taken = prompt_cache->take_better(slot.prompt, task.tokens, lcp_best);
 
-    if (!slot.prompt_load(*prompt_cache, task.tokens)) {
+    const bool outgoing_covered_by_taken = !taken.empty() &&
+        slot.prompt.tokens.size() > 0 &&
+        taken.front().prompt.tokens.get_common_prefix(slot.prompt.tokens) == (size_t) slot.prompt.tokens.size();
+
+    if (!outgoing_covered_by_taken) {
+        slot.prompt_save(*prompt_cache);
+    }
+
+    if (!taken.empty() && !slot.prompt_restore(*prompt_cache, taken, lcp_best)) {
         slot.prompt_clear();
 
         // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
@@ -537,10 +547,12 @@ void server_context_impl::update_prompt_cache(server_slot & slot, const server_t
 
             SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
 
-            if (!slot.prompt_load(*prompt_cache, task.tokens)) {
+            if (!slot.prompt_restore(*prompt_cache, taken, lcp_best)) {
                 slot.prompt_clear();
             }
         }
+
+        prompt_cache->return_taken(taken);
     }
 
     prompt_cache->update();

@@ -329,6 +329,82 @@ static void test_multi_agent_trace_beats_fifo() {
     std::printf("[PASS] test_multi_agent_trace_beats_fifo\n");
 }
 
+static server_prompt make_branched_prompt(int32_t branch_id, size_t shared_len, size_t total_len, uint32_t n_reuses = 0) {
+    server_prompt p;
+    nano_tokens toks;
+    toks.reserve(total_len);
+    const size_t n_shared = std::min(shared_len, total_len);
+    for (size_t i = 0; i < n_shared; ++i) {
+        toks.push_back((nano_token) ((i * 2654435761u) % 90000u + 1u));
+    }
+    for (size_t i = n_shared; i < total_len; ++i) {
+        toks.push_back((nano_token) ((branch_id * 1000003u + i) % 90000u + 100001u));
+    }
+    p.tokens = server_tokens(toks);
+    p.n_reuses = n_reuses;
+    return p;
+}
+
+static void test_take_better_prevents_self_eviction_on_ping_pong() {
+    auto cache = make_cache_bytes(2048 * KiB);
+    auto p_a     = make_branched_prompt(1, 17700, 112182, 0);
+    auto p_b     = make_branched_prompt(2, 17700, 108578, 0);
+    auto p_a_ext = make_branched_prompt(1, 17700, 116000, 0);
+    auto p_b_ext = make_branched_prompt(2, 17700, 110000, 0);
+
+    CHECK(cache.alloc(p_a, 1972 * KiB, 0) != nullptr);
+    CHECK(cache.size() == 1972 * KiB);
+
+    // Swap 1: outgoing slot holds Session B (108,578 tok), incoming extends Session A (116,000 tok).
+    // Taking Session A before saving Session B avoids evicting Session A under the 2,048 KiB limit.
+    int lcp_best = 0;
+    auto taken_a = cache.take_better(p_b, p_a_ext.tokens, lcp_best);
+    CHECK(taken_a.size() == 1);
+    CHECK(lcp_best == 112182);
+    CHECK(taken_a.front().prompt.n_tokens() == 112182);
+    CHECK(cache.size() == 0);
+
+    CHECK(cache.alloc(p_b, 1915 * KiB, 0) != nullptr);
+    CHECK(cache.states.size() == 1);
+    CHECK(taken_a.size() == 1);
+    CHECK(taken_a.front().prompt.n_tokens() == 112182);
+    taken_a.clear();
+
+    // Swap 2: outgoing slot holds Session A (112,182 tok), incoming extends Session B (110,000 tok).
+    auto taken_b = cache.take_better(p_a, p_b_ext.tokens, lcp_best);
+    CHECK(taken_b.size() == 1);
+    CHECK(lcp_best == 108578);
+    CHECK(taken_b.front().prompt.n_tokens() == 108578);
+    CHECK(cache.size() == 0);
+
+    CHECK(cache.alloc(p_a, 1972 * KiB, 0) != nullptr);
+    CHECK(cache.states.size() == 1);
+    CHECK(cache.size() == 1972 * KiB);
+
+    // Returning an unrestored entry and calling update() must enforce the size budget cleanly.
+    cache.return_taken(taken_b);
+    CHECK(taken_b.empty());
+    cache.update();
+    CHECK(cache.size() <= 2048 * KiB);
+    std::printf("[PASS] test_take_better_prevents_self_eviction_on_ping_pong\n");
+}
+
+static void test_outgoing_prefix_covered_by_taken() {
+    auto cache = make_cache_bytes(2048 * KiB);
+    auto p_full     = make_branched_prompt(1, 10000, 100000, 1);
+    auto p_outgoing = make_branched_prompt(1, 10000, 10000, 0);
+    auto p_incoming = make_branched_prompt(1, 10000, 101000, 0);
+
+    CHECK(cache.alloc(p_full, 1500 * KiB, 0) != nullptr);
+
+    int lcp_best = 0;
+    auto taken = cache.take_better(p_outgoing, p_incoming.tokens, lcp_best);
+    CHECK(taken.size() == 1);
+    CHECK(lcp_best == 100000);
+    CHECK(taken.front().prompt.tokens.get_common_prefix(p_outgoing.tokens) == (size_t) p_outgoing.tokens.size());
+    std::printf("[PASS] test_outgoing_prefix_covered_by_taken\n");
+}
+
 int main() {
     test_protects_long_prefix_from_short_eviction();
     test_admission_blocks_thrashing_by_tiny_one_off();
@@ -337,6 +413,8 @@ int main() {
     test_obsolete_prefix_reuse_inheritance_and_atomic_rejection();
     test_update_evicts_lowest_utility_under_size_and_token_limits();
     test_multi_agent_trace_beats_fifo();
+    test_take_better_prevents_self_eviction_on_ping_pong();
+    test_outgoing_prefix_covered_by_taken();
     std::printf("ALL test-prompt-cache tests PASSED\n");
     return 0;
 }

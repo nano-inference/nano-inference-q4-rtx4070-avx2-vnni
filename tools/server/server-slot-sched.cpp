@@ -330,69 +330,102 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
     return find_better(prompt, tokens_new, lcp, f_keep) != states.cend();
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot) {
-    int lcp_best = 0;
+std::list<server_prompt_cache_state> server_prompt_cache::take_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp_best) {
+    std::list<server_prompt_cache_state> res;
+
+    lcp_best = 0;
     float f_keep_best = -1.0f;
     auto it_found = find_better(prompt, tokens_new, lcp_best, f_keep_best);
+    if (it_found == states.cend()) {
+        return res;
+    }
 
-    // an empty erase gives a mutable iterator to the same entry, its prompt is moved out below
+    // an empty erase gives a mutable iterator to the same entry
     const auto it_best = states.erase(it_found, it_found);
+    res.splice(res.end(), states, it_best);
+    return res;
+}
 
-    if (it_best != states.end()) {
-        const int64_t t_start = ggml_time_us();
+bool server_prompt_cache::restore(server_prompt & prompt, std::list<server_prompt_cache_state> & entry, int lcp_best, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot) {
+    if (entry.empty()) {
+        return true;
+    }
 
-        const bool has_draft_state = !it_best->data.drft.empty();
-        if (has_draft_state != (ctx_dft != nullptr)) {
-            SRV_WRN("%s", "cached prompt does not match the draft context, skipping\n");
-            states.erase(it_best);
-            return true;
+    auto it_best = entry.begin();
+    const int64_t t_start = ggml_time_us();
+
+    const bool has_draft_state = !it_best->data.drft.empty();
+    if (has_draft_state != (ctx_dft != nullptr)) {
+        SRV_WRN("%s", "cached prompt does not match the draft context, skipping\n");
+        entry.clear();
+        return true;
+    }
+
+    {
+        const auto & data = it_best->data.main;
+
+        const size_t size = data.size();
+        const size_t n = nano_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
+        if (n != size) {
+            SRV_ERR("failed to restore state with size %zu\n", size);
+
+            return false;
         }
+    }
 
-        {
-            const auto & data = it_best->data.main;
+    {
+        const auto & data = it_best->data.drft;
 
+        if (ctx_dft) {
             const size_t size = data.size();
-            const size_t n = nano_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
+            const size_t n = nano_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
             if (n != size) {
-                SRV_ERR("failed to restore state with size %zu\n", size);
+                SRV_WRN("failed to restore state with size %zu\n", size);
 
                 return false;
             }
         }
-
-        {
-            const auto & data = it_best->data.drft;
-
-            if (ctx_dft) {
-                const size_t size = data.size();
-                const size_t n = nano_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
-                if (n != size) {
-                    SRV_WRN("failed to restore state with size %zu\n", size);
-
-                    return false;
-                }
-            }
-        }
-
-        SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_RESTORE__\n");
-
-        // the whole cached prompt is a prefix of the new one
-        if (lcp_best == (int) it_best->prompt.tokens.size()) {
-            SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_FULL_RESTORE__\n");
-        }
-
-        ++access_epoch;
-        it_best->prompt.n_reuses += 1;
-
-        prompt = std::move(it_best->prompt);
-
-        states.erase(it_best);
-
-        SRV_TRC("slot %d: prompt cache restore took %.2f ms (reuses=%u)\n",
-                id_slot, (ggml_time_us() - t_start) / 1000.0, prompt.n_reuses);
     }
 
+    SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_RESTORE__\n");
+
+    // the whole cached prompt is a prefix of the new one
+    if (lcp_best == (int) it_best->prompt.tokens.size()) {
+        SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_FULL_RESTORE__\n");
+    }
+
+    ++access_epoch;
+    it_best->prompt.n_reuses += 1;
+
+    prompt = std::move(it_best->prompt);
+
+    entry.clear();
+
+    SRV_TRC("slot %d: prompt cache restore took %.2f ms (reuses=%u)\n",
+            id_slot, (ggml_time_us() - t_start) / 1000.0, prompt.n_reuses);
+
     return true;
+}
+
+void server_prompt_cache::return_taken(std::list<server_prompt_cache_state> & entry) {
+    if (!entry.empty()) {
+        states.splice(states.end(), entry);
+    }
+}
+
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot) {
+    int lcp_best = 0;
+    auto taken = take_better(prompt, tokens_new, lcp_best);
+    if (taken.empty()) {
+        return true;
+    }
+
+    const bool ok = restore(prompt, taken, lcp_best, ctx_tgt, ctx_dft, id_slot);
+    if (!ok) {
+        return_taken(taken);
+    }
+
+    return ok;
 }
 
 void server_prompt_cache::update() {
