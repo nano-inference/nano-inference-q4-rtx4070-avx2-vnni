@@ -911,9 +911,6 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
     }
 
     int ret = nano_process(ctx_tgt, NANO_PROCESS_TYPE_DECODE, batch.view.get());
-    if (ret == 0 && has_output) {
-        nano_synchronize(ctx_tgt);
-    }
 
     if (ret != 0) {
         // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
@@ -975,14 +972,9 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
         SRV_WRN("failed to find free space in the KV cache, retrying with smaller batch size, off = %d, n_batch = %d, ret = %d\n", off, n_batch, ret);
 
         return false; // retry with the updated n_batch
-    } else {
-        // success, update slot prompt stats
-        prompt_stats_post_decode(off, batch.view.size(), has_output);
     }
 
-    // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
-    //       for now, always re-evaluate for simplicity
-    //       ref: upstream PR #22728
+    // Queue drafter feature injection while ctx_tgt finishes on GPU (ordered by ev_layer_inp_written)
     if (spec) {
         const bool ok = common_speculative_process(spec.get(), batch.view);
 
@@ -993,6 +985,10 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
             throw std::runtime_error("failed to process speculative batch");
         }
     }
+    if (has_output) {
+        nano_synchronize(ctx_tgt);
+    }
+    prompt_stats_post_decode(off, batch.view.size(), has_output);
 
     // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too
     for (auto & slot : slots) {

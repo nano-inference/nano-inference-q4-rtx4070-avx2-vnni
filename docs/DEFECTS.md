@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (49 active entries: 35 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (50 active entries: 36 `FIXED`, 14 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -70,3 +70,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-063](defects/DEF-063.md) | 2026-12-30 | qwen4exp-gdn, in-place `spv` pending-value replay (`k_get_rows_float_vec` `spv 19.907 -> 0.150 ms`, `-12,780` launches, net `get_rows+gdn -11.347 ms` `-5.97%`, clean Suite A `+0.91%`, `4/4` workloads positive, `39/39` exact SHA-256 parity, `0` reallocs) | FIXED |
 | [DEF-064](defects/DEF-064.md) | 2026-12-30 | nano-mmap / qwen4exp-ple, fix `IORING_REGISTER_FILES` enum guard, add `IORING_REGISTER_BUFFERS`/`READ_FIXED`, inline CQ fast-reap, lock-free `wait_async`, and PLE `idx`/`ctx` scratch reuse (`5,494/5,494` inline reaps, Gap 1 `p50 -44.7%`, clean Suite A `+0.68%`, Suite B `+3.57%` [settled neutral vs `A2`], `LONG22K +1.87%` `CI95 [+1.57%, +2.10%]`, `18/18` parity; `COOP_TASKRUN` rejected) | FIXED |
 | [DEF-065](defects/DEF-065.md) | 2026-12-31 | ggml-cuda, compute-op geometric CUDA graph chunking (`32, 96, 288, 864, 2048` instead of raw-node `64, 256, 512`; target chunks `14-15 -> 5`, `ch0` gap `41.18 -> 1.70 us`, all-gap `131.62 -> 9.38 us`, `inst 267 -> 96`, Suite A `+0.59%`, Suite B `+1.85%`, `LONG22K +2.46%`, all `CI95 > 0`, VRAM `-20` to `-50 MiB`, `18/18` parity) | FIXED |
+| [DEF-066](defects/DEF-066.md) | 2026-12-31 | ggml-cuda / nano-context / server-loop, `1 MiB` pinned async H2D staging ring (`64 KiB` cap), async `ev_layer_inp_written` event wait before `nano_synchronize(ctx_tgt)`, and same-stream `sched_active` sync skip (syncs `-18%` to `-20%`, `Gap 2` `-32%` to `-36%`, Suite A `+0.25%`, Suite B `+1.20%`, `LONG22K +1.07%`, all `CI95 > 0`, `+0 MiB` VRAM, `18/18` parity) | FIXED |

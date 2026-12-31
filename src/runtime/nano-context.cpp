@@ -863,7 +863,8 @@ void nano_context::sched_new(const sched_params & params) {
 
     sched.reset(sched_next);
     decode_graphs.clear();
-    sched_active = nullptr;
+    sched_active     = nullptr;
+    sched_active_gpu = nullptr;
 
     ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
     ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
@@ -1014,7 +1015,8 @@ void nano_context::sched_reserve() {
 
     gf_res_prev_active = nullptr;
     reset_decode_graphs();
-    sched_active = nullptr;
+    sched_active     = nullptr;
+    sched_active_gpu = nullptr;
 
     gf_res_reserve->set_max_nodes(max_nodes);
     gf_res_reserve->reset();
@@ -1201,6 +1203,7 @@ void nano_context::synchronize() {
     }
 
     ggml_backend_sched_synchronize(sched.get());
+    sched_active_gpu = nullptr;
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -1305,7 +1308,8 @@ bool nano_context::memory_update(bool optimize) {
         }
         gf_res_prev_active = nullptr;
         reset_decode_graphs();
-        sched_active = nullptr;
+        sched_active     = nullptr;
+        sched_active_gpu = nullptr;
 
         // the memory update graphs use the compute buffer without the MoE cache banks
         if (moe_cache) {
@@ -2129,15 +2133,22 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
 
     auto * gf = res->get_gf();
 
-    // the schedulers share the compute buffers
-    if (sched_active != nullptr && sched_active != cur_sched) {
-        ggml_backend_sched_synchronize(sched_active);
-    }
-
     const bool reuse_ok =
                (dgraph ? dgraph->active : gf_res_prev_active == res) &&
                res->can_reuse(gparams) &&
                ggml_backend_sched_can_reuse(cur_sched);
+
+    // the schedulers share the compute buffers
+    if (sched_active != nullptr && sched_active != cur_sched) {
+        const bool same_gpu_stream =
+            reuse_ok && dgraph != nullptr &&
+            dgraph->all_inputs_host && dgraph->single_gpu_backend != nullptr &&
+            dgraph->single_gpu_backend == sched_active_gpu;
+        if (!same_gpu_stream) {
+            ggml_backend_sched_synchronize(sched_active);
+            sched_active_gpu = nullptr;
+        }
+    }
 
     // the graph is no longer allocated if a context that shares the compute buffers reallocated them
     if (reuse_ok) {
@@ -2146,7 +2157,9 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
         n_reused++;
     } else {
         if (dgraph) {
-            dgraph->active = false;
+            dgraph->active             = false;
+            dgraph->all_inputs_host    = false;
+            dgraph->single_gpu_backend = nullptr;
         } else {
             gf_res_prev_active = nullptr;
         }
@@ -2183,7 +2196,49 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
         }
 
         if (dgraph) {
-            dgraph->active = true;
+            auto check_host_input = [](const ggml_tensor * t) {
+                for (; t != nullptr; t = t->view_src) {
+                    if ((t->flags & GGML_TENSOR_FLAG_INPUT) != 0) {
+                        ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
+                        if (buf == nullptr || !ggml_backend_buffer_is_host(buf)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            const int n_nodes = ggml_graph_n_nodes(gf);
+            bool all_host = true;
+            for (int ni = 0; ni < n_nodes && all_host; ++ni) {
+                const ggml_tensor * node = ggml_graph_node(gf, ni);
+                if (node == nullptr) {
+                    continue;
+                }
+                all_host = check_host_input(node);
+                for (int sj = 0; sj < GGML_MAX_SRC && all_host; ++sj) {
+                    if (node->src[sj] != nullptr) {
+                        all_host = check_host_input(node->src[sj]);
+                    }
+                }
+            }
+            ggml_backend_t single_gpu = nullptr;
+            if (ggml_backend_sched_get_n_splits(cur_sched) == 1) {
+                for (int ni = n_nodes - 1; ni >= 0; --ni) {
+                    ggml_tensor * node = ggml_graph_node(gf, ni);
+                    if (node == nullptr || node->op == GGML_OP_NONE || node->op == GGML_OP_VIEW ||
+                            node->op == GGML_OP_RESHAPE || node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE) {
+                        continue;
+                    }
+                    ggml_backend_t bk = ggml_backend_sched_get_tensor_backend(cur_sched, node);
+                    if (bk != nullptr) {
+                        single_gpu = (bk != backend_cpu) ? bk : nullptr;
+                        break;
+                    }
+                }
+            }
+            dgraph->all_inputs_host    = all_host;
+            dgraph->single_gpu_backend = single_gpu;
+            dgraph->active             = true;
         } else {
             gf_res_prev_active = res;
         }
@@ -2199,6 +2254,7 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
         // the previous graph may still read the device input
         if (ubatch.has_embd() && cparams.embeddings_input_dev) {
             ggml_backend_sched_synchronize(cur_sched);
+            sched_active_gpu = nullptr;
         }
         res->set_inputs(&ubatch);
 
@@ -2208,9 +2264,12 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         NANO_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+        sched_active_gpu = nullptr;
         ret = status;
         return nullptr;
     }
+
+    sched_active_gpu = (dgraph != nullptr && dgraph->all_inputs_host) ? dgraph->single_gpu_backend : nullptr;
 
     ret = GGML_STATUS_SUCCESS;
 
@@ -2478,8 +2537,12 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     if (inject_src) {
         inject_backend = inject_src->ev_layer_inp_written ? backend_from_dev(inject_src->layer_inp_dev_dev) : nullptr;
         if (inject_backend) {
-            // wait on the host: a device-side wait would stall our queue for the whole target batch
-            ggml_backend_event_synchronize(inject_src->ev_layer_inp_written.get());
+            if (!sched_child) {
+                ggml_backend_event_wait(inject_backend, inject_src->ev_layer_inp_written.get());
+            } else {
+                // wait on the host: a device-side wait would stall our queue for the whole target batch
+                ggml_backend_event_synchronize(inject_src->ev_layer_inp_written.get());
+            }
         } else {
             inject_src->synchronize();
         }
@@ -3166,7 +3229,8 @@ ggml_cgraph * nano_context::graph_reserve(
     }
     gf_res_prev_active = nullptr;
     reset_decode_graphs();
-    sched_active = nullptr;
+    sched_active     = nullptr;
+    sched_active_gpu = nullptr;
 
     auto * gf = graph_build_reserve(n_tokens, n_seqs, n_outputs, mctx);
 

@@ -426,8 +426,10 @@ private:
     struct decode_graph {
         llm_graph_result_ptr   res;
         ggml_backend_sched_ptr sched;
-        bool                   active    = false;
-        int64_t                last_used = 0;
+        bool                   active             = false;
+        int64_t                last_used          = 0;
+        bool                   all_inputs_host    = false;
+        ggml_backend_t         single_gpu_backend = nullptr;
     };
     static constexpr uint32_t MAX_DECODE_GRAPH_TOKENS = 8;
     static constexpr size_t   MAX_DECODE_GRAPHS       = 12;
@@ -439,7 +441,8 @@ private:
 
     void reset_decode_graphs();
 
-    ggml_backend_sched * sched_active = nullptr;
+    ggml_backend_sched * sched_active     = nullptr;
+    ggml_backend_t       sched_active_gpu = nullptr;
 
     // host buffer for the model output (logits and embeddings)
     ggml_backend_buffer_ptr buf_output;

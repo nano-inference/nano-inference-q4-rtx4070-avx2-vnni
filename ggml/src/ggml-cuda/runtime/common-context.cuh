@@ -669,6 +669,47 @@ struct ggml_backend_cuda_context {
     // monotonic counter per graph evaluation/capture for exact kv_window_drop deduplication
     uint64_t kv_drop_eval_id = 0;
 
+    static constexpr size_t STAGED_HOST_MAX = 64 * 1024;
+    static constexpr size_t STAGED_SEG_SIZE = 128 * 1024;
+    static constexpr int    STAGED_NUM_SEGS = 8; // 1 MiB pinned host ring, 0 MiB VRAM
+
+    uint8_t *   staged_host_buf                    = nullptr;
+    bool        staged_host_alloc_failed           = false;
+    cudaEvent_t staged_seg_events[STAGED_NUM_SEGS] = {};
+    bool        staged_seg_armed[STAGED_NUM_SEGS]  = {};
+    int         staged_seg_idx                     = 0;
+    size_t      staged_seg_off                     = 0;
+
+    bool ensure_staged_host_buf() {
+        if (staged_host_buf != nullptr) {
+            return true;
+        }
+        if (staged_host_alloc_failed) {
+            return false;
+        }
+        ggml_cuda_set_device(device);
+        if (cudaHostAlloc((void **) &staged_host_buf, STAGED_SEG_SIZE * STAGED_NUM_SEGS, cudaHostAllocDefault) != cudaSuccess) {
+            (void) cudaGetLastError();
+            staged_host_buf = nullptr;
+            staged_host_alloc_failed = true;
+            return false;
+        }
+        for (int i = 0; i < STAGED_NUM_SEGS; ++i) {
+            if (cudaEventCreateWithFlags(&staged_seg_events[i], cudaEventDisableTiming) != cudaSuccess) {
+                (void) cudaGetLastError();
+                for (int j = 0; j < i; ++j) {
+                    (void) cudaEventDestroy(staged_seg_events[j]);
+                    staged_seg_events[j] = nullptr;
+                }
+                (void) cudaFreeHost(staged_host_buf);
+                staged_host_buf = nullptr;
+                staged_host_alloc_failed = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
     ~ggml_backend_cuda_context();
 
     cudaStream_t stream(int device, int stream) {

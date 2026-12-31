@@ -477,6 +477,20 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 
     q8_1_cache.release(device);
+    if (staged_host_buf != nullptr) {
+        ggml_cuda_set_device(device);
+        if (streams[device][0] != nullptr) {
+            CUDA_CHECK(cudaStreamSynchronize(streams[device][0]));
+        }
+        for (int i = 0; i < ggml_backend_cuda_context::STAGED_NUM_SEGS; ++i) {
+            if (staged_seg_events[i] != nullptr) {
+                CUDA_CHECK(cudaEventDestroy(staged_seg_events[i]));
+                staged_seg_events[i] = nullptr;
+            }
+        }
+        CUDA_CHECK(cudaFreeHost(staged_host_buf));
+        staged_host_buf = nullptr;
+    }
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
@@ -1102,13 +1116,41 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
     delete backend;
 }
 
+static size_t ggml_backend_cuda_staged_async_host_input_max() {
+    return ggml_backend_cuda_context::STAGED_HOST_MAX;
+}
+
 static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
 
     GGML_ASSERT(ggml_backend_buffer_is_cuda(buf) && buf->buft->device == backend->device && "unsupported buffer type");
 
-    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+    if (size > 0 && size <= ggml_backend_cuda_context::STAGED_HOST_MAX) {
+        if (cuda_ctx->curr_stream_no == 0 && cuda_ctx->ensure_staged_host_buf()) {
+            const size_t pad = (size + 63) & ~size_t(63);
+            if (cuda_ctx->staged_seg_off + pad > ggml_backend_cuda_context::STAGED_SEG_SIZE) {
+                CUDA_CHECK(cudaEventRecord(cuda_ctx->staged_seg_events[cuda_ctx->staged_seg_idx], cuda_ctx->stream()));
+                cuda_ctx->staged_seg_armed[cuda_ctx->staged_seg_idx] = true;
+                cuda_ctx->staged_seg_idx = (cuda_ctx->staged_seg_idx + 1) % ggml_backend_cuda_context::STAGED_NUM_SEGS;
+                cuda_ctx->staged_seg_off = 0;
+                if (cuda_ctx->staged_seg_armed[cuda_ctx->staged_seg_idx]) {
+                    CUDA_CHECK(cudaEventSynchronize(cuda_ctx->staged_seg_events[cuda_ctx->staged_seg_idx]));
+                    cuda_ctx->staged_seg_armed[cuda_ctx->staged_seg_idx] = false;
+                }
+            }
+            uint8_t * dst_host = cuda_ctx->staged_host_buf +
+                (size_t) cuda_ctx->staged_seg_idx * ggml_backend_cuda_context::STAGED_SEG_SIZE + cuda_ctx->staged_seg_off;
+            memcpy(dst_host, data, size);
+            CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, dst_host, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+            cuda_ctx->staged_seg_off += pad;
+        } else {
+            CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+            CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+        }
+    } else {
+        CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+    }
     if (ggml_cuda_kv_window * window = ggml_cuda_kv_window_of(tensor)) {
         ggml_cuda_kv_window_clear(window, cuda_ctx->stream());
     }
@@ -2335,6 +2377,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_dev_kv_buffer_type") == 0) {
         return (void *)ggml_backend_cuda_kv_buffer_type;
+    }
+    if (strcmp(name, "ggml_backend_staged_async_host_input_max") == 0) {
+        return (void *)ggml_backend_cuda_staged_async_host_input_max;
     }
     return nullptr;
 }
