@@ -10,11 +10,11 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (53 active entries: 37 `FIXED`, 16 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (54 active entries: 37 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
-Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and reverted optimization experiments (`DEF-017`, `DEF-020`, `DEF-021`, `DEF-023`, `DEF-025`, `DEF-026`, `DEF-030`, `DEF-044`, `DEF-054`, `DEF-067`, `DEF-068`) are tracked alongside active fixes so that negative results and silicon laws remain visible across sessions.
+Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and reverted optimization experiments (`DEF-017`, `DEF-020`, `DEF-021`, `DEF-023`, `DEF-025`, `DEF-026`, `DEF-030`, `DEF-044`, `DEF-054`, `DEF-067`, `DEF-068`, `DEF-070`) are tracked alongside active fixes so that negative results and silicon laws remain visible across sessions.
 
 ## Summary
 
@@ -74,3 +74,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-067](defects/DEF-067.md) | 2026-12-31 | negative experiment, `sched_active_synced` tracking + unconditional `sched_active_gpu` (eliminated `Gap 2` `-73%` to `-83%` and `sync_cpu` `-74%` to `-89%`, but widened `Gap 3` `+9` to `+23 us` and raised `host_call_wait_ptx` `+1.7` to `+6.8 ms` via P-core contention; pooled Suite A `+0.07%`, Suite B `-0.17%`, balanced `LONG22K +0.14%`, `36/36` parity; reverted) | WONTFIX |
 | [DEF-068](defects/DEF-068.md) | 2026-12-31 | negative experiment, concave-cost `BudgetSpec`/`TableTune` verify-length selection vs `p_path = 0.40` (34-config live sweep + `T_round(1..8)` + 5,125-token calibration, simulator `r = 0.9957`, `MAE = 1.44%`; flat `0.40` already hits `99.4%-100.2%` of in-sample Bayes-optimal SSP ceiling; `~95%+` of Oracle gap is aleatoric top-16 softmax noise; kept `0.40`) | WONTFIX |
 | [DEF-069](defects/DEF-069.md) | 2026-12-31 | ggml-cuda / nano-moe-cache, 1-warp 8-class hyperbolic decode eviction (`cn/(age+1)`) + `crf * mult` CPU-miss admission + classic `age/2^c` `learn()` + `cache_victim` `dm.x` reuse (live decode misses `-3.17%` to `-4.86%`, PCIe uploads `-3.05%` to `-4.63%`, exact-tape Suite A `+0.56%`, Suite B `+1.16%`, Suite C `+0.23%`, `REG:56 to 48`, `STACK:0`, `40/40` parity, `+0 MiB` VRAM, `22/22` SHA parity) | FIXED |
+| [DEF-070](defects/DEF-070.md) | 2026-12-31 | negative experiment, promoting static `--moe-cache-cpu-share 0.85` post-`DEF-069` (`BIB-074`; short/22k exact A-B-B-A `4/4` positive `+0.57%` to `+1.07%` and `text` A `+1.83%` / C `+1.73%` / `LONG22K +0.40%`, `cache_fill -22.9%` to `-32.3%`, **but 190.7k context regressed `-1.627%` `CI95 [-3.128%, -0.357%]`** with `small_misses +15.36%` and `cpu_misses +30.29%`; kept `0.7` preset) | WONTFIX |
