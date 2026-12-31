@@ -11,13 +11,13 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | ID | Topic | Scope | Evidence |
 |---|---|---|---|
 | [BIB-001](bibliography/BIB-001.md) | Ada Lovelace (AD104, sm_89) and i5-12600K roofline model | cuda | ref, web, code, measured, derived |
-| [BIB-002](bibliography/BIB-002.md) | FlashAttention tiled online softmax, GQA-8 Q8_0 PTX, and KV window | cuda | ref, code, measured |
+| [BIB-002](bibliography/BIB-002.md) | FlashAttention tiled online softmax, GQA-8 Q8_0 PTX, and KV window | cuda | ref, web, code, measured |
 | [BIB-003](bibliography/BIB-003.md) | Gated DeltaNet linear attention, chunked WY recurrence, and F32 state | model | ref, web, code, measured |
 | [BIB-004](bibliography/BIB-004.md) | Sparse MoE routing and hybrid GPU/CPU expert caching | cuda | ref, code, measured |
 | [BIB-005](bibliography/BIB-005.md) | Qwen4 hyper-connections (dsv4_hc) and async io_uring PLE | model | ref, web, code, measured |
 | [BIB-006](bibliography/BIB-006.md) | Qwen Sparse Attention lightning indexer and 11-bit radix top-k | model | ref, web, code, measured |
 | [BIB-007](bibliography/BIB-007.md) | K-quant superblocks (Q4_K, Q5_K, Q6_K) on CUDA and AVX2/AVX-VNNI | quant | ref, code, measured |
-| [BIB-008](bibliography/BIB-008.md) | IQ4_NL non-linear 4-bit lookup quantization for Per-Layer Embeddings | quant | ref, code, measured |
+| [BIB-008](bibliography/BIB-008.md) | IQ4_NL non-linear 4-bit lookup quantization for Per-Layer Embeddings | quant | ref, web, code, measured |
 | [BIB-009](bibliography/BIB-009.md) | Dynamic Q8_0/Q8_1 and Q8_K quantization, q8_1_cache, and fusion | cuda | ref, code, measured |
 | [BIB-010](bibliography/BIB-010.md) | INT8 DP4A and mma.sync GEMM (MMVQ, small-K PTX, MMQ-Few, MMQ) | cuda | ref, code, measured |
 | [BIB-011](bibliography/BIB-011.md) | KV cache (F16, Q8_0, FWHT) and 12 GiB 3-tier memory capacity model | kv | ref, web, code, measured |
@@ -86,7 +86,7 @@ Evidence tags: `ref` (`STANDARD_REFERENCE`), `web` (`WEB_VERIFIED`), `code` (`VE
 | [BIB-079](bibliography/BIB-079.md) | CUDA-Graph-aware speculative budgeting and draft-verify overlap | spec | web, code, derived, candidate |
 | [BIB-080](bibliography/BIB-080.md) | MoE expert eviction Belady gaps and trace replay hygiene | cuda | web, code, measured, derived, candidate |
 | [BIB-081](bibliography/BIB-081.md) | Gather-free and self-planning ragged sparse GQA decoding | cuda | web, code, derived, candidate |
-| [BIB-082](bibliography/BIB-082.md) | Self-adaptive shared-deque CPU-GPU MoE scheduling and tail racing | cuda | web, code, derived, candidate |
+| [BIB-082](bibliography/BIB-082.md) | Self-adaptive shared-deque CPU-GPU MoE scheduling and tail racing | cuda | web, code, measured, derived, candidate |
 
 ## Active Subsystem Context Map
 
