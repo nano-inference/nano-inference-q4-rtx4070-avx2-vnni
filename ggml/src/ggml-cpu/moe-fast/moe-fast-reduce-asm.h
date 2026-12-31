@@ -103,6 +103,109 @@ static inline void moe_fast_dot_rows_k(
     }
 }
 
+static inline void moe_fast_prefetch_row(const uint8_t * p, size_t bytes) {
+    for (size_t off = 0; off < bytes; off += 64) {
+        _mm_prefetch((const char *) (p + off), _MM_HINT_T0);
+    }
+}
+
+// Sequential short-row runner (no per-block self-prefetch inside Dot*; caller issues full-row lookahead).
+// Used for phase2 (nb == 2, 352-420 B rows) where self-prefetch lands on the next row already in flight.
+template <typename Block,
+          void (*Dot1)(int, const Block *, const block_q8_K * const *, float *),
+          void (*Dot2)(int, const Block *, const block_q8_K * const *, float *),
+          void (*Dot3)(int, const Block *, const block_q8_K * const *, float *),
+          void (*Dot4)(int, const Block *, const block_q8_K * const *, float *)>
+static inline void moe_fast_run_rows_k_seq_pf(
+        int nb, int n_rows,
+        const uint8_t * w_base, size_t w_nb1,
+        const block_q8_K * const * ys, int na,
+        float * const * dsts, int pf_rows) {
+    if (na == 1) {
+        float * dst = dsts[0];
+        for (int k = 0; k < n_rows; ++k) {
+            if (pf_rows > 0 && k + pf_rows < n_rows) {
+                moe_fast_prefetch_row(w_base + (size_t) (k + pf_rows) * w_nb1, w_nb1);
+            }
+            Dot1(nb, (const Block *) (w_base + (size_t) k * w_nb1), ys, dst + k);
+        }
+    } else if (na == 2) {
+        float tmp[2];
+        for (int k = 0; k < n_rows; ++k) {
+            if (pf_rows > 0 && k + pf_rows < n_rows) {
+                moe_fast_prefetch_row(w_base + (size_t) (k + pf_rows) * w_nb1, w_nb1);
+            }
+            Dot2(nb, (const Block *) (w_base + (size_t) k * w_nb1), ys, tmp);
+            dsts[0][k] = tmp[0]; dsts[1][k] = tmp[1];
+        }
+    } else if (na == 3) {
+        float tmp[3];
+        for (int k = 0; k < n_rows; ++k) {
+            if (pf_rows > 0 && k + pf_rows < n_rows) {
+                moe_fast_prefetch_row(w_base + (size_t) (k + pf_rows) * w_nb1, w_nb1);
+            }
+            Dot3(nb, (const Block *) (w_base + (size_t) k * w_nb1), ys, tmp);
+            dsts[0][k] = tmp[0]; dsts[1][k] = tmp[1]; dsts[2][k] = tmp[2];
+        }
+    } else if (na == 4) {
+        float tmp[4];
+        for (int k = 0; k < n_rows; ++k) {
+            if (pf_rows > 0 && k + pf_rows < n_rows) {
+                moe_fast_prefetch_row(w_base + (size_t) (k + pf_rows) * w_nb1, w_nb1);
+            }
+            Dot4(nb, (const Block *) (w_base + (size_t) k * w_nb1), ys, tmp);
+            dsts[0][k] = tmp[0]; dsts[1][k] = tmp[1]; dsts[2][k] = tmp[2]; dsts[3][k] = tmp[3];
+        }
+    } else {
+        float tmp[8];
+        for (int k = 0; k < n_rows; ++k) {
+            if (pf_rows > 0 && k + pf_rows < n_rows) {
+                moe_fast_prefetch_row(w_base + (size_t) (k + pf_rows) * w_nb1, w_nb1);
+            }
+            const auto * row = (const Block *) (w_base + (size_t) k * w_nb1);
+            int t = 0;
+            while (na - t >= 4) {
+                Dot4(nb, row, ys + t, tmp + t);
+                t += 4;
+            }
+            switch (na - t) {
+                case 3: Dot3(nb, row, ys + t, tmp + t); break;
+                case 2: Dot2(nb, row, ys + t, tmp + t); break;
+                case 1: Dot1(nb, row, ys + t, tmp + t); break;
+                default: break;
+            }
+            for (int a = 0; a < na; ++a) {
+                dsts[a][k] = tmp[a];
+            }
+        }
+    }
+}
+
+static inline void moe_fast_dot_rows_k_seq_pf(
+        ggml_type type, int n, int n_rows,
+        const uint8_t * w_base, size_t w_nb1,
+        const block_q8_K * const * ys, int na,
+        float * const * dsts, int pf_rows) {
+    const int nb = n / QK_K;
+    switch (type) {
+        case GGML_TYPE_Q5_K:
+            moe_fast_run_rows_k_seq_pf<block_q5_K,
+                moe_fast_dot_q5_K_q8_K_n<1, false>, moe_fast_dot_q5_K_q8_K_n<2, false>,
+                moe_fast_dot_q5_K_q8_K_n<3, false>, moe_fast_dot_q5_K_q8_K_n<4, false>>(
+                nb, n_rows, w_base, w_nb1, ys, na, dsts, pf_rows);
+            break;
+        case GGML_TYPE_Q6_K:
+            moe_fast_run_rows_k_seq_pf<block_q6_K,
+                moe_fast_dot_q6_K_q8_K_n<1, false>, moe_fast_dot_q6_K_q8_K_n<2, false>,
+                moe_fast_dot_q6_K_q8_K_n<3, false>, moe_fast_dot_q6_K_q8_K_n<4, false>>(
+                nb, n_rows, w_base, w_nb1, ys, na, dsts, pf_rows);
+            break;
+        default:
+            moe_fast_dot_rows_k(type, n, n_rows, w_base, w_nb1, ys, na, dsts);
+            break;
+    }
+}
+
 static inline void moe_fast_dot2_row_k(ggml_type type, int n, const uint8_t * w0, const uint8_t * w1, const block_q8_K * y, float * out0, float * out1) {
     const int nb = n / QK_K;
     switch (type) {

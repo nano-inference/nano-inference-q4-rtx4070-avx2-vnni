@@ -9,7 +9,7 @@
 //   ymm9..ymm12: acc[0..3] (F32, pinned across all superblocks)
 //   ymm13      : sc_k (sign-extended int16_t scales for current quarter)
 //   ymm14,ymm15: p16 scratch (dual-token interleaved ILP!)
-template <int NT>
+template <int NT, bool SelfPf = true>
 static inline void moe_fast_dot_q6_K_q8_K_n(
         int nb, const block_q6_K * __restrict__ x,
         const block_q8_K * const * __restrict__ ys,
@@ -89,206 +89,218 @@ static inline void moe_fast_dot_q6_K_q8_K_n(
         "vpslld $5, %%" #DST ", %%" #DST "\n\t" \
         "vpsubd %%" #DST ", %%ymm14, %%" #DST "\n\t"
 
+    #define MOE_Q6_RUN_NT1(PF_INSN) \
+        __asm__ __volatile__( \
+            "vxorps %%ymm9, %%ymm9, %%ymm9\n\t" \
+            "1:\n\t" \
+            PF_INSN \
+            "vmovdqu 192(%[x]), %%xmm8\n\t" \
+            "vpmovsxbw %%xmm8, %%ymm13\n\t" \
+            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t" \
+            MOE_Q6_SUB(y0, ymm0) \
+            MOE_Q6_UNPACK_HALF(0, 32, 128) \
+            MOE_Q6_APPLY1(ymm4,   4, 480) \
+            MOE_Q6_APPLY1(ymm5,  36, 496) \
+            MOE_Q6_APPLY1(ymm6,  68, 512) \
+            MOE_Q6_APPLY1(ymm7, 100, 528) \
+            MOE_Q6_UNPACK_HALF(64, 96, 160) \
+            MOE_Q6_APPLY1(ymm4, 132, 544) \
+            MOE_Q6_APPLY1(ymm5, 164, 560) \
+            MOE_Q6_APPLY1(ymm6, 196, 576) \
+            MOE_Q6_APPLY1(ymm7, 228, 592) \
+            "movzwl 208(%[x]), %%eax\n\t" \
+            "vmovd %%eax, %%xmm5\n\t" \
+            "vcvtph2ps %%xmm5, %%xmm5\n\t" \
+            "vbroadcastss %%xmm5, %%ymm5\n\t" \
+            "vbroadcastss 0(%[y0]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm0, %%ymm0\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t" \
+            "addq $210, %[x]\n\t" \
+            "addq $292, %[y0]\n\t" \
+            "decq %[cnt]\n\t" \
+            "jnz 1b\n\t" \
+            "vmovaps %%ymm9, 0(%[acc])\n\t" \
+            : [x] "+r"(xp), [y0] "+r"(y0), [cnt] "+r"(cnt) \
+            : [c] "r"(c), [acc] "r"(acc_out) \
+            : "rax", "cc", "memory", \
+              "ymm0", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", \
+              "ymm13", "ymm14", "ymm15" \
+        )
+
+    #define MOE_Q6_RUN_NT2(PF_INSN) \
+        __asm__ __volatile__( \
+            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t" \
+            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t" \
+            "1:\n\t" \
+            PF_INSN \
+            "vmovdqu 192(%[x]), %%xmm8\n\t" \
+            "vpmovsxbw %%xmm8, %%ymm13\n\t" \
+            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t" \
+            MOE_Q6_SUB(y0, ymm0) \
+            MOE_Q6_SUB(y1, ymm1) \
+            MOE_Q6_UNPACK_HALF(0, 32, 128) \
+            MOE_Q6_APPLY2(ymm4,   4, 480) \
+            MOE_Q6_APPLY2(ymm5,  36, 496) \
+            MOE_Q6_APPLY2(ymm6,  68, 512) \
+            MOE_Q6_APPLY2(ymm7, 100, 528) \
+            MOE_Q6_UNPACK_HALF(64, 96, 160) \
+            MOE_Q6_APPLY2(ymm4, 132, 544) \
+            MOE_Q6_APPLY2(ymm5, 164, 560) \
+            MOE_Q6_APPLY2(ymm6, 196, 576) \
+            MOE_Q6_APPLY2(ymm7, 228, 592) \
+            "movzwl 208(%[x]), %%eax\n\t" \
+            "vmovd %%eax, %%xmm5\n\t" \
+            "vcvtph2ps %%xmm5, %%xmm5\n\t" \
+            "vbroadcastss %%xmm5, %%ymm5\n\t" \
+            "vbroadcastss 0(%[y0]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm0, %%ymm0\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t" \
+            "vbroadcastss 0(%[y1]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm1, %%ymm1\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t" \
+            "addq $210, %[x]\n\t" \
+            "addq $292, %[y0]\n\t" \
+            "addq $292, %[y1]\n\t" \
+            "decq %[cnt]\n\t" \
+            "jnz 1b\n\t" \
+            "vmovaps %%ymm9,   0(%[acc])\n\t" \
+            "vmovaps %%ymm10, 32(%[acc])\n\t" \
+            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [cnt] "+r"(cnt) \
+            : [c] "r"(c), [acc] "r"(acc_out) \
+            : "rax", "cc", "memory", \
+              "ymm0", "ymm1", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", \
+              "ymm9", "ymm10", "ymm13", "ymm14", "ymm15" \
+        )
+
+    #define MOE_Q6_RUN_NT3(PF_INSN) \
+        __asm__ __volatile__( \
+            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t" \
+            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t" \
+            "vxorps %%ymm11, %%ymm11, %%ymm11\n\t" \
+            "1:\n\t" \
+            PF_INSN \
+            "vmovdqu 192(%[x]), %%xmm8\n\t" \
+            "vpmovsxbw %%xmm8, %%ymm13\n\t" \
+            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t" \
+            MOE_Q6_SUB(y0, ymm0) \
+            MOE_Q6_SUB(y1, ymm1) \
+            MOE_Q6_SUB(y2, ymm2) \
+            MOE_Q6_UNPACK_HALF(0, 32, 128) \
+            MOE_Q6_APPLY3(ymm4,   4, 480) \
+            MOE_Q6_APPLY3(ymm5,  36, 496) \
+            MOE_Q6_APPLY3(ymm6,  68, 512) \
+            MOE_Q6_APPLY3(ymm7, 100, 528) \
+            MOE_Q6_UNPACK_HALF(64, 96, 160) \
+            MOE_Q6_APPLY3(ymm4, 132, 544) \
+            MOE_Q6_APPLY3(ymm5, 164, 560) \
+            MOE_Q6_APPLY3(ymm6, 196, 576) \
+            MOE_Q6_APPLY3(ymm7, 228, 592) \
+            "movzwl 208(%[x]), %%eax\n\t" \
+            "vmovd %%eax, %%xmm5\n\t" \
+            "vcvtph2ps %%xmm5, %%xmm5\n\t" \
+            "vbroadcastss %%xmm5, %%ymm5\n\t" \
+            "vbroadcastss 0(%[y0]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm0, %%ymm0\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t" \
+            "vbroadcastss 0(%[y1]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm1, %%ymm1\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t" \
+            "vbroadcastss 0(%[y2]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm2, %%ymm2\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm2, %%ymm11\n\t" \
+            "addq $210, %[x]\n\t" \
+            "addq $292, %[y0]\n\t" \
+            "addq $292, %[y1]\n\t" \
+            "addq $292, %[y2]\n\t" \
+            "decq %[cnt]\n\t" \
+            "jnz 1b\n\t" \
+            "vmovaps %%ymm9,   0(%[acc])\n\t" \
+            "vmovaps %%ymm10, 32(%[acc])\n\t" \
+            "vmovaps %%ymm11, 64(%[acc])\n\t" \
+            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [y2] "+r"(y2), [cnt] "+r"(cnt) \
+            : [c] "r"(c), [acc] "r"(acc_out) \
+            : "rax", "cc", "memory", \
+              "ymm0", "ymm1", "ymm2", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", \
+              "ymm9", "ymm10", "ymm11", "ymm13", "ymm14", "ymm15" \
+        )
+
+    #define MOE_Q6_RUN_NT4(PF_INSN) \
+        __asm__ __volatile__( \
+            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t" \
+            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t" \
+            "vxorps %%ymm11, %%ymm11, %%ymm11\n\t" \
+            "vxorps %%ymm12, %%ymm12, %%ymm12\n\t" \
+            "1:\n\t" \
+            PF_INSN \
+            "vmovdqu 192(%[x]), %%xmm8\n\t" \
+            "vpmovsxbw %%xmm8, %%ymm13\n\t" \
+            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t" \
+            MOE_Q6_SUB(y0, ymm0) \
+            MOE_Q6_SUB(y1, ymm1) \
+            MOE_Q6_SUB(y2, ymm2) \
+            MOE_Q6_SUB(y3, ymm3) \
+            MOE_Q6_UNPACK_HALF(0, 32, 128) \
+            MOE_Q6_APPLY4(ymm4,   4, 480) \
+            MOE_Q6_APPLY4(ymm5,  36, 496) \
+            MOE_Q6_APPLY4(ymm6,  68, 512) \
+            MOE_Q6_APPLY4(ymm7, 100, 528) \
+            MOE_Q6_UNPACK_HALF(64, 96, 160) \
+            MOE_Q6_APPLY4(ymm4, 132, 544) \
+            MOE_Q6_APPLY4(ymm5, 164, 560) \
+            MOE_Q6_APPLY4(ymm6, 196, 576) \
+            MOE_Q6_APPLY4(ymm7, 228, 592) \
+            "movzwl 208(%[x]), %%eax\n\t" \
+            "vmovd %%eax, %%xmm5\n\t" \
+            "vcvtph2ps %%xmm5, %%xmm5\n\t" \
+            "vbroadcastss %%xmm5, %%ymm5\n\t" \
+            "vbroadcastss 0(%[y0]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm0, %%ymm0\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t" \
+            "vbroadcastss 0(%[y1]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm1, %%ymm1\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t" \
+            "vbroadcastss 0(%[y2]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm2, %%ymm2\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm2, %%ymm11\n\t" \
+            "vbroadcastss 0(%[y3]), %%ymm4\n\t" \
+            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t" \
+            "vcvtdq2ps %%ymm3, %%ymm3\n\t" \
+            "vfmadd231ps %%ymm4, %%ymm3, %%ymm12\n\t" \
+            "addq $210, %[x]\n\t" \
+            "addq $292, %[y0]\n\t" \
+            "addq $292, %[y1]\n\t" \
+            "addq $292, %[y2]\n\t" \
+            "addq $292, %[y3]\n\t" \
+            "decq %[cnt]\n\t" \
+            "jnz 1b\n\t" \
+            "vmovaps %%ymm9,   0(%[acc])\n\t" \
+            "vmovaps %%ymm10, 32(%[acc])\n\t" \
+            "vmovaps %%ymm11, 64(%[acc])\n\t" \
+            "vmovaps %%ymm12, 96(%[acc])\n\t" \
+            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [y2] "+r"(y2), [y3] "+r"(y3), [cnt] "+r"(cnt) \
+            : [c] "r"(c), [acc] "r"(acc_out) \
+            : "rax", "cc", "memory", \
+              "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", \
+              "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15" \
+        )
+
     if constexpr (NT == 1) {
-        __asm__ __volatile__(
-            "vxorps %%ymm9, %%ymm9, %%ymm9\n\t"
-            "1:\n\t"
-            "prefetcht0 420(%[x])\n\t"
-            "vmovdqu 192(%[x]), %%xmm8\n\t"
-            "vpmovsxbw %%xmm8, %%ymm13\n\t"
-            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t"
-            MOE_Q6_SUB(y0, ymm0)
-            MOE_Q6_UNPACK_HALF(0, 32, 128)
-            MOE_Q6_APPLY1(ymm4,   4, 480)
-            MOE_Q6_APPLY1(ymm5,  36, 496)
-            MOE_Q6_APPLY1(ymm6,  68, 512)
-            MOE_Q6_APPLY1(ymm7, 100, 528)
-            MOE_Q6_UNPACK_HALF(64, 96, 160)
-            MOE_Q6_APPLY1(ymm4, 132, 544)
-            MOE_Q6_APPLY1(ymm5, 164, 560)
-            MOE_Q6_APPLY1(ymm6, 196, 576)
-            MOE_Q6_APPLY1(ymm7, 228, 592)
-            "movzwl 208(%[x]), %%eax\n\t"
-            "vmovd %%eax, %%xmm5\n\t"
-            "vcvtph2ps %%xmm5, %%xmm5\n\t"
-            "vbroadcastss %%xmm5, %%ymm5\n\t"
-            "vbroadcastss 0(%[y0]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm0, %%ymm0\n\t"
-            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t"
-            "addq $210, %[x]\n\t"
-            "addq $292, %[y0]\n\t"
-            "decq %[cnt]\n\t"
-            "jnz 1b\n\t"
-            "vmovaps %%ymm9, 0(%[acc])\n\t"
-            : [x] "+r"(xp), [y0] "+r"(y0), [cnt] "+r"(cnt)
-            : [c] "r"(c), [acc] "r"(acc_out)
-            : "rax", "cc", "memory",
-              "ymm0", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9",
-              "ymm13", "ymm14", "ymm15"
-        );
+        if constexpr (SelfPf) { MOE_Q6_RUN_NT1("prefetcht0 420(%[x])\n\t"); } else { MOE_Q6_RUN_NT1(""); }
     } else if constexpr (NT == 2) {
-        __asm__ __volatile__(
-            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t"
-            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t"
-            "1:\n\t"
-            "prefetcht0 420(%[x])\n\t"
-            "vmovdqu 192(%[x]), %%xmm8\n\t"
-            "vpmovsxbw %%xmm8, %%ymm13\n\t"
-            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t"
-            MOE_Q6_SUB(y0, ymm0)
-            MOE_Q6_SUB(y1, ymm1)
-            MOE_Q6_UNPACK_HALF(0, 32, 128)
-            MOE_Q6_APPLY2(ymm4,   4, 480)
-            MOE_Q6_APPLY2(ymm5,  36, 496)
-            MOE_Q6_APPLY2(ymm6,  68, 512)
-            MOE_Q6_APPLY2(ymm7, 100, 528)
-            MOE_Q6_UNPACK_HALF(64, 96, 160)
-            MOE_Q6_APPLY2(ymm4, 132, 544)
-            MOE_Q6_APPLY2(ymm5, 164, 560)
-            MOE_Q6_APPLY2(ymm6, 196, 576)
-            MOE_Q6_APPLY2(ymm7, 228, 592)
-            "movzwl 208(%[x]), %%eax\n\t"
-            "vmovd %%eax, %%xmm5\n\t"
-            "vcvtph2ps %%xmm5, %%xmm5\n\t"
-            "vbroadcastss %%xmm5, %%ymm5\n\t"
-            "vbroadcastss 0(%[y0]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm0, %%ymm0\n\t"
-            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t"
-            "vbroadcastss 0(%[y1]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm1, %%ymm1\n\t"
-            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t"
-            "addq $210, %[x]\n\t"
-            "addq $292, %[y0]\n\t"
-            "addq $292, %[y1]\n\t"
-            "decq %[cnt]\n\t"
-            "jnz 1b\n\t"
-            "vmovaps %%ymm9,   0(%[acc])\n\t"
-            "vmovaps %%ymm10, 32(%[acc])\n\t"
-            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [cnt] "+r"(cnt)
-            : [c] "r"(c), [acc] "r"(acc_out)
-            : "rax", "cc", "memory",
-              "ymm0", "ymm1", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8",
-              "ymm9", "ymm10", "ymm13", "ymm14", "ymm15"
-        );
+        if constexpr (SelfPf) { MOE_Q6_RUN_NT2("prefetcht0 420(%[x])\n\t"); } else { MOE_Q6_RUN_NT2(""); }
     } else if constexpr (NT == 3) {
-        __asm__ __volatile__(
-            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t"
-            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t"
-            "vxorps %%ymm11, %%ymm11, %%ymm11\n\t"
-            "1:\n\t"
-            "prefetcht0 420(%[x])\n\t"
-            "vmovdqu 192(%[x]), %%xmm8\n\t"
-            "vpmovsxbw %%xmm8, %%ymm13\n\t"
-            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t"
-            MOE_Q6_SUB(y0, ymm0)
-            MOE_Q6_SUB(y1, ymm1)
-            MOE_Q6_SUB(y2, ymm2)
-            MOE_Q6_UNPACK_HALF(0, 32, 128)
-            MOE_Q6_APPLY3(ymm4,   4, 480)
-            MOE_Q6_APPLY3(ymm5,  36, 496)
-            MOE_Q6_APPLY3(ymm6,  68, 512)
-            MOE_Q6_APPLY3(ymm7, 100, 528)
-            MOE_Q6_UNPACK_HALF(64, 96, 160)
-            MOE_Q6_APPLY3(ymm4, 132, 544)
-            MOE_Q6_APPLY3(ymm5, 164, 560)
-            MOE_Q6_APPLY3(ymm6, 196, 576)
-            MOE_Q6_APPLY3(ymm7, 228, 592)
-            "movzwl 208(%[x]), %%eax\n\t"
-            "vmovd %%eax, %%xmm5\n\t"
-            "vcvtph2ps %%xmm5, %%xmm5\n\t"
-            "vbroadcastss %%xmm5, %%ymm5\n\t"
-            "vbroadcastss 0(%[y0]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm0, %%ymm0\n\t"
-            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t"
-            "vbroadcastss 0(%[y1]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm1, %%ymm1\n\t"
-            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t"
-            "vbroadcastss 0(%[y2]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm2, %%ymm2\n\t"
-            "vfmadd231ps %%ymm4, %%ymm2, %%ymm11\n\t"
-            "addq $210, %[x]\n\t"
-            "addq $292, %[y0]\n\t"
-            "addq $292, %[y1]\n\t"
-            "addq $292, %[y2]\n\t"
-            "decq %[cnt]\n\t"
-            "jnz 1b\n\t"
-            "vmovaps %%ymm9,   0(%[acc])\n\t"
-            "vmovaps %%ymm10, 32(%[acc])\n\t"
-            "vmovaps %%ymm11, 64(%[acc])\n\t"
-            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [y2] "+r"(y2), [cnt] "+r"(cnt)
-            : [c] "r"(c), [acc] "r"(acc_out)
-            : "rax", "cc", "memory",
-              "ymm0", "ymm1", "ymm2", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8",
-              "ymm9", "ymm10", "ymm11", "ymm13", "ymm14", "ymm15"
-        );
+        if constexpr (SelfPf) { MOE_Q6_RUN_NT3("prefetcht0 420(%[x])\n\t"); } else { MOE_Q6_RUN_NT3(""); }
     } else {
-        __asm__ __volatile__(
-            "vxorps %%ymm9,  %%ymm9,  %%ymm9\n\t"
-            "vxorps %%ymm10, %%ymm10, %%ymm10\n\t"
-            "vxorps %%ymm11, %%ymm11, %%ymm11\n\t"
-            "vxorps %%ymm12, %%ymm12, %%ymm12\n\t"
-            "1:\n\t"
-            "prefetcht0 420(%[x])\n\t"
-            "vmovdqu 192(%[x]), %%xmm8\n\t"
-            "vpmovsxbw %%xmm8, %%ymm13\n\t"
-            "vpxor %%ymm14, %%ymm14, %%ymm14\n\t"
-            MOE_Q6_SUB(y0, ymm0)
-            MOE_Q6_SUB(y1, ymm1)
-            MOE_Q6_SUB(y2, ymm2)
-            MOE_Q6_SUB(y3, ymm3)
-            MOE_Q6_UNPACK_HALF(0, 32, 128)
-            MOE_Q6_APPLY4(ymm4,   4, 480)
-            MOE_Q6_APPLY4(ymm5,  36, 496)
-            MOE_Q6_APPLY4(ymm6,  68, 512)
-            MOE_Q6_APPLY4(ymm7, 100, 528)
-            MOE_Q6_UNPACK_HALF(64, 96, 160)
-            MOE_Q6_APPLY4(ymm4, 132, 544)
-            MOE_Q6_APPLY4(ymm5, 164, 560)
-            MOE_Q6_APPLY4(ymm6, 196, 576)
-            MOE_Q6_APPLY4(ymm7, 228, 592)
-            "movzwl 208(%[x]), %%eax\n\t"
-            "vmovd %%eax, %%xmm5\n\t"
-            "vcvtph2ps %%xmm5, %%xmm5\n\t"
-            "vbroadcastss %%xmm5, %%ymm5\n\t"
-            "vbroadcastss 0(%[y0]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm0, %%ymm0\n\t"
-            "vfmadd231ps %%ymm4, %%ymm0, %%ymm9\n\t"
-            "vbroadcastss 0(%[y1]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm1, %%ymm1\n\t"
-            "vfmadd231ps %%ymm4, %%ymm1, %%ymm10\n\t"
-            "vbroadcastss 0(%[y2]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm2, %%ymm2\n\t"
-            "vfmadd231ps %%ymm4, %%ymm2, %%ymm11\n\t"
-            "vbroadcastss 0(%[y3]), %%ymm4\n\t"
-            "vmulps %%ymm4, %%ymm5, %%ymm4\n\t"
-            "vcvtdq2ps %%ymm3, %%ymm3\n\t"
-            "vfmadd231ps %%ymm4, %%ymm3, %%ymm12\n\t"
-            "addq $210, %[x]\n\t"
-            "addq $292, %[y0]\n\t"
-            "addq $292, %[y1]\n\t"
-            "addq $292, %[y2]\n\t"
-            "addq $292, %[y3]\n\t"
-            "decq %[cnt]\n\t"
-            "jnz 1b\n\t"
-            "vmovaps %%ymm9,   0(%[acc])\n\t"
-            "vmovaps %%ymm10, 32(%[acc])\n\t"
-            "vmovaps %%ymm11, 64(%[acc])\n\t"
-            "vmovaps %%ymm12, 96(%[acc])\n\t"
-            : [x] "+r"(xp), [y0] "+r"(y0), [y1] "+r"(y1), [y2] "+r"(y2), [y3] "+r"(y3), [cnt] "+r"(cnt)
-            : [c] "r"(c), [acc] "r"(acc_out)
-            : "rax", "cc", "memory",
-              "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8",
-              "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15"
-        );
+        if constexpr (SelfPf) { MOE_Q6_RUN_NT4("prefetcht0 420(%[x])\n\t"); } else { MOE_Q6_RUN_NT4(""); }
     }
 
     #undef MOE_Q6_UNPACK_HALF
@@ -298,6 +310,10 @@ static inline void moe_fast_dot_q6_K_q8_K_n(
     #undef MOE_Q6_APPLY3
     #undef MOE_Q6_APPLY4
     #undef MOE_Q6_SUB
+    #undef MOE_Q6_RUN_NT1
+    #undef MOE_Q6_RUN_NT2
+    #undef MOE_Q6_RUN_NT3
+    #undef MOE_Q6_RUN_NT4
 
     for (int t = 0; t < NT; ++t) {
         out[t] = moe_fast_hsum_f32_8(_mm256_load_ps(acc_out[t]));

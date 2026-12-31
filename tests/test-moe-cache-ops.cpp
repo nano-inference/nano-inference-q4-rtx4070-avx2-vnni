@@ -1319,11 +1319,15 @@ int main(void) {
 
         host_experts_case(GGML_TYPE_Q4_K, 2048, 512, 1),
         host_experts_case(GGML_TYPE_Q4_K, 2048, 512, 8),
+        host_experts_case(GGML_TYPE_Q5_K, 2048, 512, 1),
         host_experts_case(GGML_TYPE_Q5_K, 2048, 512, 5),
+        host_experts_case(GGML_TYPE_Q6_K, 2048, 512, 1),
         host_experts_case(GGML_TYPE_Q6_K, 2048, 512, 8),
         host_experts_case(GGML_TYPE_F32,  60,   37,  8), // the last chunks are not full
         host_experts_case(GGML_TYPE_Q4_K, 2048, 512, 1, true),
+        host_experts_case(GGML_TYPE_Q5_K, 2048, 512, 1, true),
         host_experts_case(GGML_TYPE_Q5_K, 2048, 512, 5, true),
+        host_experts_case(GGML_TYPE_Q6_K, 2048, 512, 1, true),
         host_experts_case(GGML_TYPE_Q6_K, 2048, 512, 8, true),
         host_experts_case(GGML_TYPE_F32,  60,   37,  8, true),
     };

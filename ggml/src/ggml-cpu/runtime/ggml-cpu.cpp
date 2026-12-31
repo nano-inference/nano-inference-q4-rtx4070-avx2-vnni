@@ -883,7 +883,11 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
                 dsts[a] = j->out + (size_t) row * j->n_embd + r;
             }
         }
-        moe_fast_dot_rows_k(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts);
+        if ((j->down_type == GGML_TYPE_Q5_K || j->down_type == GGML_TYPE_Q6_K) && j->n_ff <= 2 * QK_K) {
+            moe_fast_dot_rows_k_seq_pf(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts, 6);
+        } else {
+            moe_fast_dot_rows_k(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts);
+        }
         return;
     }
     for (int k = 0; k < n; ++k) {

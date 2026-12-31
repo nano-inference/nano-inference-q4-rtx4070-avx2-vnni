@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (54 active entries: 37 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (55 active entries: 38 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -75,3 +75,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-068](defects/DEF-068.md) | 2026-12-31 | negative experiment, concave-cost `BudgetSpec`/`TableTune` verify-length selection vs `p_path = 0.40` (34-config live sweep + `T_round(1..8)` + 5,125-token calibration, simulator `r = 0.9957`, `MAE = 1.44%`; flat `0.40` already hits `99.4%-100.2%` of in-sample Bayes-optimal SSP ceiling; `~95%+` of Oracle gap is aleatoric top-16 softmax noise; kept `0.40`) | WONTFIX |
 | [DEF-069](defects/DEF-069.md) | 2026-12-31 | ggml-cuda / nano-moe-cache, 1-warp 8-class hyperbolic decode eviction (`cn/(age+1)`) + `crf * mult` CPU-miss admission + classic `age/2^c` `learn()` + `cache_victim` `dm.x` reuse (live decode misses `-3.17%` to `-4.86%`, PCIe uploads `-3.05%` to `-4.63%`, exact-tape Suite A `+0.56%`, Suite B `+1.16%`, Suite C `+0.23%`, `REG:56 to 48`, `STACK:0`, `40/40` parity, `+0 MiB` VRAM, `22/22` SHA parity) | FIXED |
 | [DEF-070](defects/DEF-070.md) | 2026-12-31 | negative experiment, promoting static `--moe-cache-cpu-share 0.85` post-`DEF-069` (`BIB-074`; short/22k exact A-B-B-A `4/4` positive `+0.57%` to `+1.07%` and `text` A `+1.83%` / C `+1.73%` / `LONG22K +0.40%`, `cache_fill -22.9%` to `-32.3%`, **but 190.7k context regressed `-1.627%` `CI95 [-3.128%, -0.357%]`** with `small_misses +15.36%` and `cpu_misses +30.29%`; kept `0.7` preset) | WONTFIX |
+| [DEF-071](defects/DEF-071.md) | 2026-12-31 | ggml-cpu, sequential short-row `phase2` (`Q5_K`/`Q6_K`, `nb <= 2`) lookahead prefetch `pf_rows = 6` with `SelfPf = false` (`BIB-035`, `BIB-062`; cold-ring `phase2 -15.93%`, hybrid `p1+p2 -6.67%` bit-exact `0.00e+00`, `nsys host_call_wait_ptx -3.15%` to `-8.14%`, exact Suite A `+0.25%` / B `+1.43%` / C `+0.41%` / `LONG22K +0.68%`, pooled `LONG22K +0.37%`, `190.7k A1/B1_try2 +0.94%`, `0` warnings, `13/13` CTest, `44/44` ops, `+0 MiB` VRAM, `50/50` SHA parity) | FIXED |
