@@ -1972,6 +1972,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     };
 
     bool any_hoist = false;
+    bool any_attn_hoist = false;
+    std::vector<bool> hoist_is_attn(sched->n_splits, false);
     for (int i = 0; i < sched->n_splits; i++) {
         sched->splits[i].hoist_input_id = -1;
     }
@@ -1985,9 +1987,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             if (next->i_start >= next->i_end || graph->nodes[next->i_start]->op != GGML_OP_MUL_MAT_ID) {
                 continue;
             }
-            if (split_has_peak_attn(sp)) {
-                continue;
-            }
+            const bool is_attn = split_has_peak_attn(sp);
             int found_k = -1;
             bool ok = true;
             for (int k = 0; k < next->n_inputs; k++) {
@@ -2004,7 +2004,9 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             }
             if (ok && found_k >= 0) {
                 next->hoist_input_id = found_k;
+                hoist_is_attn[i + 1] = is_attn;
                 any_hoist = true;
+                any_attn_hoist |= is_attn;
             }
         }
     }
@@ -2156,34 +2158,68 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     build_graph_copy();
 
     if (any_hoist) {
-        ggml_gallocr_t tmp = ggml_gallocr_new_n(sched->bufts, sched->n_backends);
-        size_t sizes_hoisted[GGML_SCHED_MAX_BACKENDS] = {};
-        ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_hoisted);
-
         std::vector<int> saved_hoist(sched->n_splits, -1);
         for (int i = 0; i < sched->n_splits; i++) {
             saved_hoist[i] = sched->splits[i].hoist_input_id;
-            sched->splits[i].hoist_input_id = -1;
         }
 
-        build_graph_copy();
-
-        size_t sizes_unhoisted[GGML_SCHED_MAX_BACKENDS] = {};
-        ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_unhoisted);
-        ggml_gallocr_free(tmp);
-
-        bool kept_any = false;
-        for (int i = 0; i < sched->n_splits; i++) {
-            const int bid = sched->splits[i].backend_id;
-            const size_t limit = std::max(sizes_unhoisted[bid], ggml_gallocr_get_buffer_size(sched->galloc, bid));
-            if (saved_hoist[i] >= 0 && sizes_hoisted[bid] <= limit) {
-                sched->splits[i].hoist_input_id = saved_hoist[i];
-                kept_any = true;
+        ggml_gallocr_t tmp = ggml_gallocr_new_n(sched->bufts, sched->n_backends);
+        bool keep_attn_hoist = false;
+        if (any_attn_hoist) {
+            // Try hoisting across peak-attention splits only when the combined layout fits strictly
+            // inside the already-reserved compute buffer so initial reservation size never changes.
+            size_t sizes_with_attn[GGML_SCHED_MAX_BACKENDS] = {};
+            ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_with_attn);
+            bool fits_cur_buf = true;
+            for (int i = 0; i < sched->n_splits; i++) {
+                if (saved_hoist[i] >= 0 && hoist_is_attn[i]) {
+                    const int bid = sched->splits[i].backend_id;
+                    if (sizes_with_attn[bid] > ggml_gallocr_get_buffer_size(sched->galloc, bid)) {
+                        fits_cur_buf = false;
+                        break;
+                    }
+                }
+            }
+            if (fits_cur_buf) {
+                keep_attn_hoist = true;
+            } else {
+                for (int i = 0; i < sched->n_splits; i++) {
+                    if (hoist_is_attn[i]) {
+                        sched->splits[i].hoist_input_id = -1;
+                        saved_hoist[i] = -1;
+                    }
+                }
+                build_graph_copy();
             }
         }
-        if (kept_any) {
+
+        if (!keep_attn_hoist) {
+            size_t sizes_hoisted[GGML_SCHED_MAX_BACKENDS] = {};
+            ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_hoisted);
+
+            for (int i = 0; i < sched->n_splits; i++) {
+                sched->splits[i].hoist_input_id = -1;
+            }
+
             build_graph_copy();
+
+            size_t sizes_unhoisted[GGML_SCHED_MAX_BACKENDS] = {};
+            ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_unhoisted);
+
+            bool kept_any = false;
+            for (int i = 0; i < sched->n_splits; i++) {
+                const int bid = sched->splits[i].backend_id;
+                const size_t limit = std::max(sizes_unhoisted[bid], ggml_gallocr_get_buffer_size(sched->galloc, bid));
+                if (saved_hoist[i] >= 0 && sizes_hoisted[bid] <= limit) {
+                    sched->splits[i].hoist_input_id = saved_hoist[i];
+                    kept_any = true;
+                }
+            }
+            if (kept_any) {
+                build_graph_copy();
+            }
         }
+        ggml_gallocr_free(tmp);
     }
 
     // set ids for all splits
