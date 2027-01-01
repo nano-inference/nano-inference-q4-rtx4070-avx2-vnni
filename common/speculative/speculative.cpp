@@ -22,6 +22,37 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+__attribute__((target("avx2,f16c")))
+static void fl_f32_to_f16_avx2_f16c(const float * src, ggml_fp16_t * dst, int64_t n) {
+    int64_t j = 0;
+    for (; j + 7 < n; j += 8) {
+        const __m256 v = _mm256_loadu_ps(src + j);
+        const __m128i h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        _mm_storeu_si128((__m128i *) (dst + j), h);
+    }
+    if (j < n) {
+        ggml_fp32_to_fp16_row(src + j, dst + j, n - j);
+    }
+}
+__attribute__((target("avx2,f16c")))
+static void fl_f16_to_f32_avx2_f16c(const ggml_fp16_t * src, float * dst, int64_t n) {
+    int64_t j = 0;
+    for (; j + 7 < n; j += 8) {
+        const __m128i h = _mm_loadu_si128((const __m128i *) (src + j));
+        const __m256 v = _mm256_cvtph_ps(h);
+        _mm256_storeu_ps(dst + j, v);
+    }
+    if (j < n) {
+        ggml_fp16_to_fp32_row(src + j, dst + j, n - j);
+    }
+}
+static bool fl_has_avx2_f16c() {
+    static const bool ok = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("f16c");
+    return ok;
+}
+#endif
 
 #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SPC_WRN(fmt, ...) LOG_WRN("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -100,8 +131,29 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
         }
     };
     std::vector<fl_seq_bank> fl_banks;
+    ggml_backend_buffer_ptr  fl_f32_pinned;
+    size_t                   fl_f32_pinned_cap = 0;
     std::vector<float>       fl_f32_buf;
     std::vector<float>       fl_inject_buf;
+
+    float * fl_get_f32_staging(size_t n_floats) {
+        const size_t n_bytes = n_floats * sizeof(float);
+        if (n_bytes > fl_f32_pinned_cap) {
+            ggml_backend_buffer_type_t buft = nullptr;
+            if (auto * dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
+                buft = ggml_backend_dev_host_buffer_type(dev);
+            }
+            if (buft) {
+                fl_f32_pinned.reset(ggml_backend_buft_alloc_buffer(buft, n_bytes));
+                fl_f32_pinned_cap = fl_f32_pinned ? n_bytes : 0;
+            }
+        }
+        if (fl_f32_pinned) {
+            return (float *) ggml_backend_buffer_get_base(fl_f32_pinned.get());
+        }
+        fl_f32_buf.resize(n_floats);
+        return fl_f32_buf.data();
+    }
 
     const int32_t * target_layer_ids   = nullptr;
     uint32_t        target_layer_ids_n = 0;
@@ -268,12 +320,21 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
             bank.have.resize(new_n, 0);
             bank.f16_data.resize(new_n * (size_t) n_embd_enc);
         }
+        auto f32_to_f16_simd = [](const float * src, ggml_fp16_t * dst, int64_t n) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (fl_has_avx2_f16c()) {
+                fl_f32_to_f16_avx2_f16c(src, dst, n);
+                return;
+            }
+#endif
+            ggml_fp32_to_fp16_row(src, dst, n);
+        };
         for (int32_t i = 0; i < n_chunk; ++i) {
             const nano_pos p = batch_in.tokens[row_beg + i].pos[0];
             if (p < 0 || p >= FL_MAX_POS) {
                 continue;
             }
-            ggml_fp32_to_fp16_row(
+            f32_to_f16_simd(
                     f32_rows + (size_t) i * n_embd_enc,
                     bank.f16_data.data() + (size_t) p * (size_t) n_embd_enc,
                     n_embd_enc);
@@ -364,6 +425,15 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
 
         auto * ctx_dft = params.ctx_dft;
         const int32_t n_ubatch = (int32_t) nano_n_ubatch(ctx_dft);
+        auto f16_to_f32_simd = [](const ggml_fp16_t * src, float * dst, int64_t n) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (fl_has_avx2_f16c()) {
+                fl_f16_to_f32_avx2_f16c(src, dst, n);
+                return;
+            }
+#endif
+            ggml_fp16_to_fp32_row(src, dst, n);
+        };
         auto inject_positions = [&](const int32_t * orig_pos, int32_t src_pos0, int32_t count, nano_pos dst_pos0) -> bool {
             for (int32_t off = 0; off < count; off += n_ubatch) {
                 const int32_t nc = std::min(n_ubatch, count - off);
@@ -373,7 +443,7 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
                     const int32_t sp = orig_pos ? orig_pos[off + j] : (src_pos0 + off + j);
                     const nano_pos dp = dst_pos0 + off + j;
                     float * dst_row = fl_inject_buf.data() + (size_t) j * n_embd_enc;
-                    ggml_fp16_to_fp32_row(bank.f16_data.data() + (size_t) sp * (size_t) n_embd_enc, dst_row, n_embd_enc);
+                    f16_to_f32_simd(bank.f16_data.data() + (size_t) sp * (size_t) n_embd_enc, dst_row, n_embd_enc);
                     const nano_pos pos_arr[4] = { dp, dp, dp, 0 };
                     batch_inject.add_embd({ dst_row, 1, (size_t) n_embd_enc }, pos_arr, seq_id, false);
                 }
@@ -632,9 +702,9 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
 
                 if (use_dev_features) {
                     if (freelong_k > 0 && n_rows > 16) {
-                        fl_f32_buf.resize((size_t) n_chunk * n_embd_enc);
-                        if (nano_get_embeddings_layer_inp_dev_rows(ctx_tgt, i_batch_beg[seq_id] + offset, n_chunk, fl_f32_buf.data())) {
-                            fl_store_rows(seq_id, fl_f32_buf.data(), batch_in, i_batch_beg[seq_id] + offset, n_chunk);
+                        float * staging = fl_get_f32_staging((size_t) n_chunk * n_embd_enc);
+                        if (nano_get_embeddings_layer_inp_dev_rows(ctx_tgt, i_batch_beg[seq_id] + offset, n_chunk, staging)) {
+                            fl_store_rows(seq_id, staging, batch_in, i_batch_beg[seq_id] + offset, n_chunk);
                         }
                     }
                     batch_inject.clear();
