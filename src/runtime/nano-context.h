@@ -217,6 +217,7 @@ public:
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const nano_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
 
     bool set_sampler(nano_seq_id seq_id, nano_sampler * sampler);
+    void set_backend_sampling_skip_logits(bool skip);
 
 private:
     llm_graph_result * get_gf_res_prev();
@@ -326,6 +327,9 @@ private:
         std::vector<uint32_t> logits_count;
         std::vector<uint32_t> probs_count;
         std::vector<uint32_t> candidates_count;
+
+        // skip D2H copy of t_sampled_logits when t_sampled_probs is already copied and caller needs no logits
+        bool skip_sampled_logits = false;
 
         // optimization
         std::vector<nano_token> token_ids_full_vocab;

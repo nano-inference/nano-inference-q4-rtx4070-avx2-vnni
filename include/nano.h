@@ -1053,6 +1053,7 @@ extern "C" {
     // attach a sampler to the context
     // note: prefer initializing the context with nano_context_params.samplers when possible
     NANO_API bool nano_set_sampler(struct nano_context * ctx, nano_seq_id seq_id, struct nano_sampler * smpl);
+    NANO_API void nano_set_backend_sampling_skip_logits(struct nano_context * ctx, bool skip);
 
     // mirror of nano_sampler_i:
     NANO_API struct nano_sampler * nano_sampler_init  (      struct nano_sampler_i * iface, nano_sampler_context_t ctx);

@@ -910,6 +910,11 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
         has_output |= batch.tokens[i].output;
     }
 
+    const bool skip_sampled_logits = std::none_of(slots.begin(), slots.end(), [](const server_slot & slot) {
+        return slot.is_processing() && (slot.task->params.sampling.n_probs > 0 || slot.task->params.post_sampling_probs);
+    });
+    nano_set_backend_sampling_skip_logits(ctx_tgt, skip_sampled_logits);
+
     int ret = nano_process(ctx_tgt, NANO_PROCESS_TYPE_DECODE, batch.view.get());
 
     if (ret != 0) {

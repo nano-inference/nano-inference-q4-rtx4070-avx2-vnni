@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (65 active entries: 48 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (66 active entries: 49 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -85,3 +85,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-078](defects/DEF-078.md) | 2027-01-01 | ggml-cuda, 1-column gather fast-path `k_get_rows_float_col1` in `getrows.cu` (`ne00=1`, `248,320` blocks to `970`; `752.12 -> 6.89 ms`, `109.2x`, `12.1% -> 0.1%` GPU time; live `--backend-sampling` `top_p=0.95` `123.14 -> 146.07 tok/s` `+18.6%`, with `--reasoning-budget 64` `116.14 -> 143.49 tok/s` `+23.6%`, `GET_ROWS 97/97`, `0` warnings) | FIXED |
 | [DEF-079](defects/DEF-079.md) | 2027-01-01 | nano-grammar, hoist `candidates_decoded` above cached/uncached branch in `nano_grammar_apply_impl` to fix `DEF-076` use-after-free on `cur_p->size <= 16` / `partial_utf8.n_remain != 0` (`4/5` HTTP 500 to `5/5` HTTP 200 on live `--tools` and `response_format`, `0/0` reallocs, `tools_required_greedy 351.47 tok/s` at `90.48%` draft acc, `ctest -L behavior 16/16`, `0` warnings) | FIXED |
 | [DEF-080](defects/DEF-080.md) | 2027-01-01 | nano-context / nano-graph / nano-sampler, save and restore per-graph backend sampler input tensors (`dist`, `penalties`, `logit_bias`) on `llm_graph_input_sampling` to re-enable `decode_graph` caching (`--backend-sampling` `temp=0.6, top_p=0.95`: `top_k=0` `105.34 -> 140.22 tok/s` `+33.1%`, `top_k=20` `127.27 -> 162.92 tok/s` `+28.0%`, `47/5 -> 0/0` graph reallocs, `11,051-11,057 MiB` VRAM, `VmSwap = 0`, `ctest -L behavior 16/16`, `0` warnings) | FIXED |
+| [DEF-081](defects/DEF-081.md) | 2027-01-01 | nano-context / common/sampling / tools/server, skip redundant `t_sampled_logits` D2H copy when `t_sampled_probs` is copied and no active slot requests `n_probs` / `post_sampling_probs` (`--backend-sampling` `temp=0.6, top_p=0.95, top_k=0` A-B-B-A: `143.14 -> 144.93 tok/s` `+1.256%`, `16/16` SHA-256 parity, `0/0` reallocs, `lp_ok=True`, `+0 MiB` VRAM, `ctest -L behavior 16/16`, `0` warnings) | FIXED |

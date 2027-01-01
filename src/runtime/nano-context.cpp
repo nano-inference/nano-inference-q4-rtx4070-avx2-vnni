@@ -2073,6 +2073,10 @@ bool nano_context::set_sampler(nano_seq_id seq_id, nano_sampler * sampler) {
     return true;
 }
 
+void nano_context::set_backend_sampling_skip_logits(bool skip) {
+    sampling.skip_sampled_logits = skip;
+}
+
 void nano_context::reset_decode_graphs() {
     for (auto & g : decode_graphs) {
         g.res->reset();
@@ -2293,7 +2297,8 @@ static void copy_tensor_async_rows(
     size_t stride,
     uint32_t row_offset,
     ggml_backend_sched_t sched,
-    std::vector<uint32_t> * counts = nullptr) {
+    std::vector<uint32_t> * counts = nullptr,
+    const std::vector<ggml_tensor *> * skip_if_present = nullptr) {
     if (!dst.has_data()) {
         return;
     }
@@ -2305,6 +2310,14 @@ static void copy_tensor_async_rows(
         }
 
         const uint32_t row = row_offset + i;
+        if (skip_if_present && i < skip_if_present->size() && (*skip_if_present)[i] != nullptr) {
+            if (counts) {
+                GGML_ASSERT(row < counts->size());
+                (*counts)[row] = 0;
+            }
+            continue;
+        }
+
         const size_t n_elements = ggml_nelements(tensor);
         GGML_ASSERT(ggml_is_contiguous(tensor) && "sampling tensor must be contiguous for async copy");
         GGML_ASSERT(n_elements <= stride);
@@ -2730,7 +2743,8 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
                 copy_tensor_async_2d(res->t_top_k_ids,    sampling.candidates, stride, n_outputs_prev, get_active_sched(), sampling.candidates_count);
             } else {
                 copy_tensor_async_rows(res->t_sampled,        sampling.sampled,    1,      n_outputs_prev, get_active_sched());
-                copy_tensor_async_rows(res->t_sampled_logits, sampling.logits,     stride, n_outputs_prev, get_active_sched(), &sampling.logits_count);
+                copy_tensor_async_rows(res->t_sampled_logits, sampling.logits,     stride, n_outputs_prev, get_active_sched(), &sampling.logits_count,
+                        sampling.skip_sampled_logits ? &res->t_sampled_probs : nullptr);
                 copy_tensor_async_rows(res->t_sampled_probs,  sampling.probs,      stride, n_outputs_prev, get_active_sched(), &sampling.probs_count);
                 copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, get_active_sched(), &sampling.candidates_count);
             }
@@ -4621,6 +4635,10 @@ float * nano_get_embeddings_layer_inp(nano_context * ctx, uint32_t lid) {
 
 bool nano_set_sampler(nano_context * ctx, nano_seq_id seq_id, nano_sampler * smpl) {
     return ctx->set_sampler(seq_id, smpl);
+}
+
+void nano_set_backend_sampling_skip_logits(nano_context * ctx, bool skip) {
+    ctx->set_backend_sampling_skip_logits(skip);
 }
 
 nano_token nano_get_sampled_token_ith(nano_context * ctx, int32_t i) {

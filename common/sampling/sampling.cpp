@@ -167,7 +167,11 @@ struct common_sampler {
             const uint32_t sampled_probs_count = nano_get_sampled_probs_count_ith(ctx, idx);
             cur.resize(sampled_probs_count);
             for (uint32_t i = 0; i < sampled_probs_count; ++i) {
-                cur[i] = nano_token_data{sampled_ids[i], sampled_logits[i], sampled_probs[i]};
+                cur[i] = nano_token_data{
+                    sampled_ids ? sampled_ids[i] : (nano_token) i,
+                    sampled_logits ? sampled_logits[i] : 0.0f,
+                    sampled_probs[i]
+                };
             }
         } else if (sampled_logits) {
             const uint32_t sampled_logits_count = nano_get_sampled_logits_count_ith(ctx, idx);
