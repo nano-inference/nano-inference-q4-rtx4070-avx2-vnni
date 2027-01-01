@@ -1975,6 +1975,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     bool any_hoist = false;
     bool any_attn_hoist = false;
     std::vector<bool> hoist_is_attn(sched->n_splits, false);
+    std::vector<bool> is_zc_split(sched->n_splits, false);
+    std::vector<int>  base_target(sched->n_splits, -1);
     std::vector<ggml_tensor *> zc_bound_dsts;
     for (int i = 0; i < sched->n_splits; i++) {
         sched->splits[i].hoist_input_id = -1;
@@ -2036,62 +2038,105 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                 const bool ok_zc = sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY, b, src, dst, NULL, sched->callback_prefetch_user_data);
                 if (ok_zc) {
                     zc_bound_dsts.push_back(dst);
+                    is_zc_split[sidx] = true;
                 }
                 return ok_zc;
             }
-            return sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY, b, src, NULL, NULL, sched->callback_prefetch_user_data);
+            const bool ok_zc = sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY, b, src, NULL, NULL, sched->callback_prefetch_user_data);
+            if (ok_zc) {
+                is_zc_split[sidx] = true;
+            }
+            return ok_zc;
         };
-        std::vector<int> claimed(sched->n_splits, -1);
-        constexpr int max_la_k = 2;
         for (int i = 0; i < sched->n_splits; i++) {
-            const int bid = sched->splits[i].backend_id;
-            if (i == 0 || (sched->splits[i].hoist_input_id >= 0 && split_is_zc(i))) {
-                int t = i + 1;
-                int last_zc = -1;
-                while (t < sched->n_splits && sched->splits[t].backend_id == bid) {
-                    if (sched->splits[t].hoist_input_id >= 0) {
-                        if (split_is_zc(t)) {
-                            last_zc = t;
-                            t++;
-                            continue;
-                        }
-                        if (last_zc >= 0 && claimed[t] < 0) {
-                            int k_la = 0;
-                            int src_s = i;
-                            int dst_t = t;
-                            while (k_la < max_la_k && src_s <= last_zc && dst_t < sched->n_splits &&
-                                    sched->splits[dst_t].backend_id == bid && sched->splits[dst_t].hoist_input_id >= 0 &&
-                                    !split_is_zc(dst_t) && claimed[dst_t] < 0) {
-                                if (k_la > 0) {
-                                    src_s++;
-                                    while (src_s <= last_zc && (sched->splits[src_s].hoist_input_id < 0 || !split_is_zc(src_s))) {
-                                        src_s++;
+            base_target[i] = sched->splits[i].hoist_target_split;
+        }
+        // Populate is_zc_split[] once across all candidate splits so every tier shares the exact same set.
+        for (int i = 0; i < sched->n_splits; i++) {
+            if (sched->splits[i].hoist_input_id >= 0) {
+                split_is_zc(i);
+            }
+        }
+        constexpr int max_la_k = 2;
+        auto build_lookahead = [&](bool skip_peak_attn, bool only_non_peak_runs) -> bool {
+            for (int i = 0; i < sched->n_splits; i++) {
+                sched->splits[i].hoist_target_split = base_target[i];
+            }
+            std::vector<int> claimed(sched->n_splits, -1);
+            bool applied = false;
+            for (int i = 0; i < sched->n_splits; i++) {
+                const int bid = sched->splits[i].backend_id;
+                if (i == 0 || is_zc_split[i]) {
+                    int t = i + 1;
+                    int last_zc = -1;
+                    while (t < sched->n_splits && sched->splits[t].backend_id == bid) {
+                        if (sched->splits[t].hoist_input_id >= 0) {
+                            if (is_zc_split[t]) {
+                                last_zc = t;
+                                t++;
+                                continue;
+                            }
+                            if (last_zc >= 0 && claimed[t] < 0) {
+                                int last_peak = -1;
+                                if (skip_peak_attn || only_non_peak_runs) {
+                                    for (int s = i; s <= last_zc; s++) {
+                                        if (split_has_peak_attn(&sched->splits[s])) {
+                                            last_peak = s;
+                                        }
                                     }
-                                    if (src_s > last_zc) {
+                                    if (only_non_peak_runs && last_peak >= 0) {
                                         break;
                                     }
                                 }
-                                for (int k = src_s + 1; k < dst_t; k++) {
-                                    if (sched->splits[k].hoist_target_split >= 0 && sched->splits[k].hoist_target_split <= dst_t) {
-                                        sched->splits[k].hoist_target_split = -1;
+                                int src_start = i;
+                                if (skip_peak_attn && last_peak >= 0) {
+                                    // Avoid holding prefetched non-ZC weight buffers live across peak-attention
+                                    // splits (whose F16 dequantized KV tensors grow with context length).
+                                    src_start = last_peak + 1;
+                                    while (src_start <= last_zc && !is_zc_split[src_start]) {
+                                        src_start++;
                                     }
                                 }
-                                sched->splits[src_s].hoist_target_split = dst_t;
-                                claimed[dst_t] = src_s;
-                                any_hoist = true;
-                                k_la++;
-                                dst_t++;
+                                int k_la = 0;
+                                int src_s = src_start;
+                                int dst_t = t;
+                                while (k_la < max_la_k && src_s <= last_zc && dst_t < sched->n_splits &&
+                                        sched->splits[dst_t].backend_id == bid && sched->splits[dst_t].hoist_input_id >= 0 &&
+                                        !is_zc_split[dst_t] && claimed[dst_t] < 0) {
+                                    if (k_la > 0) {
+                                        src_s++;
+                                        while (src_s <= last_zc && !is_zc_split[src_s]) {
+                                            src_s++;
+                                        }
+                                        if (src_s > last_zc) {
+                                            break;
+                                        }
+                                    }
+                                    for (int k = src_s + 1; k < dst_t; k++) {
+                                        if (sched->splits[k].hoist_target_split >= 0 && sched->splits[k].hoist_target_split <= dst_t) {
+                                            sched->splits[k].hoist_target_split = -1;
+                                        }
+                                    }
+                                    sched->splits[src_s].hoist_target_split = dst_t;
+                                    claimed[dst_t] = src_s;
+                                    any_hoist = true;
+                                    applied = true;
+                                    k_la++;
+                                    dst_t++;
+                                }
                             }
+                            break;
                         }
-                        break;
+                        if (last_zc < 0 && t > i + 1) {
+                            break;
+                        }
+                        t++;
                     }
-                    if (last_zc < 0 && t > i + 1) {
-                        break;
-                    }
-                    t++;
                 }
             }
-        }
+            return applied;
+        };
+        build_lookahead(false, false);
     }
 
     // pre-create view dependency tensors once so graph_copy can be rebuilt with zero ctx allocations
@@ -2263,52 +2308,179 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         if (any_attn_hoist) {
             // Try hoisting across peak-attention splits only when the combined layout fits strictly
             // inside the already-reserved compute buffer so initial reservation size never changes.
-            size_t sizes_with_attn[GGML_SCHED_MAX_BACKENDS] = {};
-            ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_with_attn);
-            bool fits_cur_buf = true;
-            for (int i = 0; i < sched->n_splits; i++) {
-                if (saved_hoist[i] >= 0 && hoist_is_attn[i]) {
-                    const int bid = sched->splits[i].backend_id;
-                    if (sizes_with_attn[bid] > ggml_gallocr_get_buffer_size(sched->galloc, bid)) {
-                        fits_cur_buf = false;
-                        break;
-                    }
-                }
-            }
-            if (fits_cur_buf) {
-                keep_attn_hoist = true;
-            } else {
-                // Retry with DEF-084 (attn hoist, no d>=2 lookahead) before dropping attn hoist
-                bool reverted_la = false;
+            auto attn_hoists_fit = [&](const size_t sizes[GGML_SCHED_MAX_BACKENDS]) -> bool {
                 for (int i = 0; i < sched->n_splits; i++) {
-                    const int wanted = (i + 1 < sched->n_splits && saved_hoist[i + 1] >= 0 && sched->splits[i].backend_id == sched->splits[i + 1].backend_id) ? i + 1 : -1;
-                    if (sched->splits[i].hoist_target_split != wanted) {
-                        sched->splits[i].hoist_target_split = wanted;
-                        saved_target[i] = wanted;
-                        reverted_la = true;
-                    }
-                }
-                if (reverted_la) {
-                    for (ggml_tensor * zt : zc_bound_dsts) {
-                        zt->buffer = NULL;
-                        zt->data   = NULL;
-                    }
-                    zc_bound_dsts.clear();
-                    build_graph_copy();
-                    size_t sizes_attn_only[GGML_SCHED_MAX_BACKENDS] = {};
-                    ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_attn_only);
-                    bool fits2 = true;
-                    for (int i = 0; i < sched->n_splits; i++) {
-                        if (saved_hoist[i] >= 0 && hoist_is_attn[i]) {
-                            const int bid = sched->splits[i].backend_id;
-                            if (sizes_attn_only[bid] > ggml_gallocr_get_buffer_size(sched->galloc, bid)) {
-                                fits2 = false;
-                                break;
-                            }
+                    if (saved_hoist[i] >= 0 && hoist_is_attn[i]) {
+                        const int bid = sched->splits[i].backend_id;
+                        if (sizes[bid] > ggml_gallocr_get_buffer_size(sched->galloc, bid)) {
+                            return false;
                         }
                     }
-                    if (fits2) {
+                }
+                return true;
+            };
+            size_t sizes_with_attn[GGML_SCHED_MAX_BACKENDS] = {};
+            ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_with_attn);
+            if (attn_hoists_fit(sizes_with_attn)) {
+                keep_attn_hoist = true;
+            } else {
+                // Tier 2: retry K=2 lookahead starting after any peak-attention split inside each
+                // zero-copy run (keeps constant compute-buffer usage across long contexts).
+                // Tier 2b: if Tier 2 still exceeds the reserved buffer, keep zero-copy + K=2 only
+                // on zero-copy runs that do not span a peak-attention split.
+                if (!zc_bound_dsts.empty()) {
+                    auto unbind_dst = [&](ggml_tensor * dst) {
+                        if (dst == NULL) {
+                            return;
+                        }
+                        auto it = std::find(zc_bound_dsts.begin(), zc_bound_dsts.end(), dst);
+                        if (it != zc_bound_dsts.end()) {
+                            dst->buffer = NULL;
+                            dst->data   = NULL;
+                            zc_bound_dsts.erase(it);
+                        }
+                    };
+                    auto unbind_peak_zc_runs = [&]() -> bool {
+                        bool unbound_any = false;
+                        for (int i = 0; i < sched->n_splits; i++) {
+                            if (!is_zc_split[i]) {
+                                continue;
+                            }
+                            const int bid = sched->splits[i].backend_id;
+                            int j = i;
+                            bool has_peak = false;
+                            while (j < sched->n_splits && sched->splits[j].backend_id == bid && is_zc_split[j]) {
+                                if (split_has_peak_attn(&sched->splits[j])) {
+                                    has_peak = true;
+                                }
+                                j++;
+                            }
+                            if (has_peak) {
+                                for (int s = i; s < j; s++) {
+                                    if (sched->splits[s].hoist_input_id >= 0) {
+                                        unbind_dst(ggml_backend_sched_split_input_copy(sched, &sched->splits[s], sched->splits[s].hoist_input_id));
+                                    }
+                                    is_zc_split[s] = false;
+                                    unbound_any = true;
+                                }
+                            }
+                            i = j - 1;
+                        }
+                        return unbound_any;
+                    };
+                    auto try_pq_la = [&](bool skip_peak_attn, bool only_non_peak_runs, int max_la_k_pq) -> bool {
+                        for (int i = 0; i < sched->n_splits; i++) {
+                            sched->splits[i].hoist_target_split = base_target[i];
+                        }
+                        std::vector<int> claimed_pq(sched->n_splits, -1);
+                        bool applied = false;
+                        for (int i = 0; i < sched->n_splits; i++) {
+                            const int bid = sched->splits[i].backend_id;
+                            if (i == 0 || is_zc_split[i]) {
+                                int t = i + 1;
+                                int last_zc = -1;
+                                while (t < sched->n_splits && sched->splits[t].backend_id == bid) {
+                                    if (sched->splits[t].hoist_input_id >= 0) {
+                                        if (is_zc_split[t]) {
+                                            last_zc = t;
+                                            t++;
+                                            continue;
+                                        }
+                                        if (last_zc >= 0 && claimed_pq[t] < 0) {
+                                            int last_peak = -1;
+                                            for (int s = i; s <= last_zc; s++) {
+                                                if (split_has_peak_attn(&sched->splits[s])) {
+                                                    last_peak = s;
+                                                }
+                                            }
+                                            if (only_non_peak_runs && last_peak >= 0) {
+                                                break;
+                                            }
+                                            int src_s = i;
+                                            if (skip_peak_attn && last_peak >= 0) {
+                                                src_s = last_peak + 1;
+                                                while (src_s <= last_zc && !is_zc_split[src_s]) {
+                                                    src_s++;
+                                                }
+                                            }
+                                            int k_la = 0;
+                                            int dst_t = t;
+                                            while (k_la < max_la_k_pq && src_s <= last_zc && dst_t < sched->n_splits &&
+                                                    sched->splits[dst_t].backend_id == bid && sched->splits[dst_t].hoist_input_id >= 0 &&
+                                                    !is_zc_split[dst_t] && claimed_pq[dst_t] < 0) {
+                                                if (k_la > 0) {
+                                                    src_s++;
+                                                    while (src_s <= last_zc && !is_zc_split[src_s]) {
+                                                        src_s++;
+                                                    }
+                                                    if (src_s > last_zc) {
+                                                        break;
+                                                    }
+                                                }
+                                                for (int k = src_s + 1; k < dst_t; k++) {
+                                                    if (sched->splits[k].hoist_target_split >= 0 && sched->splits[k].hoist_target_split <= dst_t) {
+                                                        sched->splits[k].hoist_target_split = -1;
+                                                    }
+                                                }
+                                                sched->splits[src_s].hoist_target_split = dst_t;
+                                                claimed_pq[dst_t] = src_s;
+                                                applied = true;
+                                                k_la++;
+                                                dst_t++;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    if (last_zc < 0 && t > i + 1) {
+                                        break;
+                                    }
+                                    t++;
+                                }
+                            }
+                        }
+                        if (!applied) {
+                            return false;
+                        }
+                        build_graph_copy();
+                        size_t sizes_pq[GGML_SCHED_MAX_BACKENDS] = {};
+                        ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_pq);
+                        if (attn_hoists_fit(sizes_pq)) {
+                            for (int i = 0; i < sched->n_splits; i++) {
+                                saved_target[i] = sched->splits[i].hoist_target_split;
+                            }
+                            return true;
+                        }
+                        return false;
+                    };
+                    if (try_pq_la(true, false, 2)) {
                         keep_attn_hoist = true;
+                    } else if (unbind_peak_zc_runs() && try_pq_la(false, true, 2)) {
+                        keep_attn_hoist = true;
+                    }
+                }
+                if (!keep_attn_hoist) {
+                    // Tier 3: retry with DEF-084 (attn hoist, no d>=2 lookahead) before dropping attn hoist
+                    bool reverted_la = false;
+                    for (int i = 0; i < sched->n_splits; i++) {
+                        const int wanted = (i + 1 < sched->n_splits && saved_hoist[i + 1] >= 0 && sched->splits[i].backend_id == sched->splits[i + 1].backend_id) ? i + 1 : -1;
+                        if (sched->splits[i].hoist_target_split != wanted) {
+                            sched->splits[i].hoist_target_split = wanted;
+                            saved_target[i] = wanted;
+                            reverted_la = true;
+                        }
+                    }
+                    if (reverted_la) {
+                        for (ggml_tensor * zt : zc_bound_dsts) {
+                            zt->buffer = NULL;
+                            zt->data   = NULL;
+                        }
+                        zc_bound_dsts.clear();
+                        build_graph_copy();
+                        size_t sizes_attn_only[GGML_SCHED_MAX_BACKENDS] = {};
+                        ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_attn_only);
+                        if (attn_hoists_fit(sizes_attn_only)) {
+                            keep_attn_hoist = true;
+                        }
                     }
                 }
                 if (!keep_attn_hoist) {
