@@ -71,6 +71,23 @@ static __global__ void k_get_rows_kq(
 }
 
 template<typename src0_t, typename dst_t>
+static __global__ void k_get_rows_float_col1(
+        const src0_t * __restrict__ src0,
+        const int32_t * __restrict__ src1,
+        dst_t * __restrict__ dst,
+        const int64_t ne10,
+        const size_t s1,
+        const size_t nb01,
+        const size_t s10) {
+    const int64_t i10 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i10 < ne10) {
+        const int i01 = src1[i10 * s10];
+        const src0_t * src0_el = (const src0_t *) ((const char *) src0 + (int64_t) i01 * nb01);
+        dst[i10 * s1] = ggml_cuda_cast<dst_t>(*src0_el);
+    }
+}
+
+template<typename src0_t, typename dst_t>
 static __global__ void k_get_rows_float(
         const src0_t * src0_ptr, const int32_t * src1_ptr, dst_t * dst_ptr,
         const int64_t ne00, /*const int64_t ne01, const int64_t ne02, const int64_t ne03,*/
@@ -272,6 +289,20 @@ static void get_rows_cuda_float(
 
     GGML_ASSERT(ne12 > 0);
     GGML_ASSERT(ne11 <= std::numeric_limits<uint32_t>::max() / ne12);
+
+    // 1-column gather (e.g. backend top_p/dist token-id gathers over full vocab):
+    // pack ne10 elements per block instead of launching ne10 blocks with 1 active thread each.
+    if (ne00 == 1 && ne11 == 1 && ne12 == 1 && ne10 > 0) {
+        const int64_t nblocks = (ne10 + CUDA_GET_ROWS_BLOCK_SIZE - 1) / CUDA_GET_ROWS_BLOCK_SIZE;
+        if (nblocks <= 2147483647LL) {
+            const dim3 col1_blocks((unsigned int) nblocks, 1, 1);
+            const ggml_cuda_kernel_launch_params launch_params{col1_blocks, block_dims, 0, stream};
+            ggml_cuda_kernel_launch(k_get_rows_float_col1<src0_t, dst_t>, launch_params,
+                src0_d, src1_d, dst_d, ne10, s1, nb01, s10);
+            return;
+        }
+    }
+
     const uint3 ne12_fdv = init_fastdiv_values(ne12);
 
     if constexpr (std::is_same<src0_t, dst_t>::value) {

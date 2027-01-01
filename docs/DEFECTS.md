@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (62 active entries: 45 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (63 active entries: 46 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -82,3 +82,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-075](defects/DEF-075.md) | 2026-12-31 | ggml-cuda, decouple post-graph output D2H and `ev_layer_inp_written` from trailing `cache_fill`/`cache_book` joins via `cudaEventRecordExternal` and high-priority `out_stream` (`code_190k` `argmax_d2h_stall 28.56 -> 0.00 ms`, Suite A `3-pair +0.296%`, B `+0.678%`, C `+1.272%`, `190k +0.380%`, all `CI95 > 0`, `LONG22K -0.004%`, `72/72` SHA parity, `+0 MiB` VRAM, `0` reallocs, `0` swap, `0` warnings) | FIXED |
 | [DEF-076](defects/DEF-076.md) | 2027-01-01 | nano-grammar, lazy flat UTF-8 vocab decode cache (`8.71 MiB` RAM, `0 MiB` VRAM, shared across clones) and empty `opaque_tokens` fast-path (`n_vocab = 248,320`: pre-patch `18.90 ms/call` decode-only to `3.08 ms/call` decode+reject, `6.14x`; cold first call `17.65 ms`; `ctest -L behavior 16/16`, `0` warnings) | FIXED |
 | [DEF-077](defects/DEF-077.md) | 2027-01-01 | common/sampling, keep `backend_sampling` and `n_best` active with `rbudget` and short-circuit `REASONING_BUDGET_FORCING` via `common_reasoning_budget_get_forced_token()` without full-logit readback (`13/13` `test-reasoning-budget`, `16/16` behavior CTest, live `--reasoning-budget 64` greedy `225.90/228.45` default and `198.36/225.12` `--backend-sampling` with `0` warnings, `0` steady-state reallocs, `VmSwap = 0`, `0` warnings) | FIXED |
+| [DEF-078](defects/DEF-078.md) | 2027-01-01 | ggml-cuda, 1-column gather fast-path `k_get_rows_float_col1` in `getrows.cu` (`ne00=1`, `248,320` blocks to `970`; `752.12 -> 6.89 ms`, `109.2x`, `12.1% -> 0.1%` GPU time; live `--backend-sampling` `top_p=0.95` `123.14 -> 146.07 tok/s` `+18.6%`, with `--reasoning-budget 64` `116.14 -> 143.49 tok/s` `+23.6%`, `GET_ROWS 97/97`, `0` warnings) | FIXED |
