@@ -3,6 +3,7 @@
 #include "nano-arch.h"
 #include "nano-batch.h"
 #include "nano-hparams.h"
+#include "nano-sampler.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -384,6 +385,7 @@ public:
     bool can_reuse(const llm_graph_params & params) override;
 
     std::map<nano_seq_id, nano_sampler *> samplers;
+    std::map<nano_seq_id, std::vector<nano_sampler_input_snapshot>> saved_inputs;
 };
 
 //

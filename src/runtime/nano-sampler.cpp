@@ -4023,6 +4023,75 @@ static struct nano_sampler_i nano_sampler_logit_bias_i = {
     /* .copy_state        = */ nano_sampler_backend_copy_state<nano_sampler_logit_bias>,
 };
 
+static void nano_sampler_backend_save_inputs_rec(const nano_sampler * sampler, std::vector<nano_sampler_input_snapshot> & out) {
+    GGML_ASSERT(sampler != nullptr);
+
+    if (sampler->iface == &nano_sampler_chain_i) {
+        const auto * chain = (const nano_sampler_chain *) sampler->ctx;
+        for (const auto & entry : chain->samplers) {
+            if (entry.is_backend) {
+                nano_sampler_backend_save_inputs_rec(entry.ptr, out);
+            }
+        }
+        return;
+    }
+
+    if (sampler->iface == &nano_sampler_dist_i) {
+        const auto * ctx = (const nano_sampler_dist *) sampler->ctx;
+        if (!ctx->inp_uniforms.empty()) {
+            out.push_back({ sampler, ctx->inp_uniforms });
+        }
+    } else if (sampler->iface == &nano_sampler_penalties_i) {
+        const auto * ctx = (const nano_sampler_penalties *) sampler->ctx;
+        if (ctx->inp_token_ids != nullptr || ctx->inp_counts != nullptr) {
+            out.push_back({ sampler, { ctx->inp_token_ids, ctx->inp_counts } });
+        }
+    } else if (sampler->iface == &nano_sampler_logit_bias_i) {
+        const auto * ctx = (const nano_sampler_logit_bias *) sampler->ctx;
+        if (ctx->inp_logit_bias != nullptr || ctx->inp_logit_idxs != nullptr) {
+            out.push_back({ sampler, { ctx->inp_logit_bias, ctx->inp_logit_idxs } });
+        }
+    }
+}
+
+void nano_sampler_backend_save_inputs(const nano_sampler * sampler, std::vector<nano_sampler_input_snapshot> & out) {
+    out.clear();
+    nano_sampler_backend_save_inputs_rec(sampler, out);
+}
+
+void nano_sampler_backend_restore_inputs(nano_sampler * sampler, const std::vector<nano_sampler_input_snapshot> & in) {
+    GGML_ASSERT(sampler != nullptr);
+
+    if (sampler->iface == &nano_sampler_chain_i) {
+        auto * chain = (nano_sampler_chain *) sampler->ctx;
+        for (auto & entry : chain->samplers) {
+            if (entry.is_backend) {
+                nano_sampler_backend_restore_inputs(entry.ptr, in);
+            }
+        }
+        return;
+    }
+
+    for (const auto & snap : in) {
+        if (snap.sampler != sampler) {
+            continue;
+        }
+        if (sampler->iface == &nano_sampler_dist_i) {
+            auto * ctx = (nano_sampler_dist *) sampler->ctx;
+            ctx->inp_uniforms = snap.tensors;
+        } else if (sampler->iface == &nano_sampler_penalties_i && snap.tensors.size() == 2) {
+            auto * ctx = (nano_sampler_penalties *) sampler->ctx;
+            ctx->inp_token_ids = snap.tensors[0];
+            ctx->inp_counts    = snap.tensors[1];
+        } else if (sampler->iface == &nano_sampler_logit_bias_i && snap.tensors.size() == 2) {
+            auto * ctx = (nano_sampler_logit_bias *) sampler->ctx;
+            ctx->inp_logit_bias = snap.tensors[0];
+            ctx->inp_logit_idxs = snap.tensors[1];
+        }
+        return;
+    }
+}
+
 struct nano_sampler * nano_sampler_init_logit_bias(
                          int32_t   n_vocab,
                          int32_t   n_logit_bias,

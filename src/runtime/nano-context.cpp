@@ -2121,14 +2121,8 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
         return nullptr;
     }
 
-    // a decode graph runs again after other graphs were built, and then its sampler inputs would be stale
-    const bool sampler_inputs = std::any_of(sampling.samplers.begin(), sampling.samplers.end(), [](const auto & entry) {
-        return nano_sampler_backend_has_inputs(entry.second);
-    });
-
     const bool use_decode_graph =
         !(moe_cache && moe_cache->borrow_active() && ubatch.n_tokens > moe_cache->borrow_n_tokens()) &&
-        !sampler_inputs &&
         sched != nullptr &&
         ubatch.n_tokens >= 1 &&
         ubatch.n_tokens <= MAX_DECODE_GRAPH_TOKENS &&

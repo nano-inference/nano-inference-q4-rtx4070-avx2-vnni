@@ -41,6 +41,16 @@ void nano_sampler_backend_begin(nano_sampler * sampler);
 // the backend samplers with inputs keep the tensors of the last graph only
 bool nano_sampler_backend_has_inputs(const nano_sampler * sampler);
 
+struct nano_sampler_input_snapshot {
+    const nano_sampler *       sampler;
+    std::vector<ggml_tensor *> tensors;
+};
+
+// Save and restore per-graph backend input tensor pointers so cached decode
+// graphs can reuse sampler chains that carry inputs (dist, penalties, logit_bias).
+void nano_sampler_backend_save_inputs   (const nano_sampler * sampler, std::vector<nano_sampler_input_snapshot> & out);
+void nano_sampler_backend_restore_inputs(      nano_sampler * sampler, const std::vector<nano_sampler_input_snapshot> & in);
+
 // the type of a sampler: its name is no help, it changes when the sampler runs on a backend
 bool    nano_sampler_is_greedy(const nano_sampler * sampler);
 int32_t nano_sampler_get_top_k(const nano_sampler * sampler); // -1 for any other sampler

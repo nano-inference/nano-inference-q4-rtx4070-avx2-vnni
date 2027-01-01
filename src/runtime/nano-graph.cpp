@@ -549,6 +549,11 @@ void llm_graph_input_sampling::set_input(const nano_ubatch * ubatch) {
 
         auto & sampler = samplers[seq_id];
 
+        auto it = saved_inputs.find(seq_id);
+        if (it != saved_inputs.end() && !it->second.empty()) {
+            nano_sampler_backend_restore_inputs(sampler, it->second);
+        }
+
         if (sampler->iface->backend_set_input) {
             sampler->iface->backend_set_input(sampler);
         }
@@ -2785,6 +2790,7 @@ void llm_graph_context::build_sampling() const {
     outs[0] = res->t_logits;
 
     auto inp_sampling = std::make_unique<llm_graph_input_sampling>(samplers);
+    auto * inp_sampling_ptr = inp_sampling.get();
     res->add_input(std::move(inp_sampling));
 
     std::map<nano_seq_id, std::vector<uint32_t>> sampling_rows;
@@ -2899,6 +2905,10 @@ void llm_graph_context::build_sampling() const {
                 ggml_build_forward_select(gf, outs.data(), outs.size(), i_out);
             }
         }
+    }
+
+    for (const auto & [seq_id, sampler] : samplers) {
+        nano_sampler_backend_save_inputs(sampler, inp_sampling_ptr->saved_inputs[seq_id]);
     }
 
     // TODO: Call backend_accept after all samplers have been applied.
