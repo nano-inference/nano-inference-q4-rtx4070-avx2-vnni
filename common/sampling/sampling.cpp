@@ -499,12 +499,6 @@ struct common_sampler * common_sampler_init(
         params.backend_sampling = false;
     }
 
-    if (rbudget && params.backend_sampling) {
-        LOG_WRN("%s: backend sampling is not compatible with reasoning budget, disabling\n", __func__);
-
-        params.backend_sampling = false;
-    }
-
     const bool has_top_k = active_samplers(chain).front() == "top-k" && params.top_k <= common_sampler::MAX_BEST;
 
     auto * result = new common_sampler {
@@ -640,7 +634,7 @@ int32_t common_sampler_n_best(const struct common_sampler * gsmpl, bool logits_o
     // the device selects up to so many tokens faster than the host reads all logits
     constexpr int32_t MAX_ON_DEVICE = 64;
 
-    if (((gsmpl->grmr || gsmpl->rbudget) && !logits_on_demand) || gsmpl->params.n_probs > 0) {
+    if ((gsmpl->grmr && !logits_on_demand) || gsmpl->params.n_probs > 0) {
         return 0;
     }
 
@@ -667,9 +661,18 @@ nano_token common_sampler_sample(struct common_sampler * gsmpl, struct nano_cont
     auto & cur_p   = gsmpl->cur_p; // initialized by set_logits
 
     const bool use_grammar = grammar_should_apply(gsmpl);
+    const nano_token forced = common_reasoning_budget_get_forced_token(rbudget);
+
+    // when only the reasoning budget forces a token (no active grammar and no full probs requested),
+    // return it directly without reading or transferring full logits
+    if (forced != NANO_TOKEN_NULL && !use_grammar && gsmpl->params.n_probs == 0) {
+        gsmpl->cur.assign(1, { forced, 0.0f, 1.0f });
+        cur_p = { gsmpl->cur.data(), 1, 0, true };
+        return forced;
+    }
 
     // these can remove all tokens that a backend sampler has selected
-    const bool all_logits = (grammar_first && use_grammar) || common_reasoning_budget_get_state(rbudget) == REASONING_BUDGET_FORCING;
+    const bool all_logits = (grammar_first && use_grammar) || forced != NANO_TOKEN_NULL;
 
     nano_token id = all_logits ? NANO_TOKEN_NULL : nano_get_sampled_token_ith(ctx, idx);
 

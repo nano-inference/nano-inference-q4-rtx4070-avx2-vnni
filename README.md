@@ -141,7 +141,7 @@ ctest --test-dir build --output-on-failure
 
 - [Technical Architecture, Execution Flows, and Failure Modes](docs/ARCHITECTURE_FLOWS.md) -- Layered DAG, decode round overlap, hybrid MoE pipeline, 3-tier 200k memory layout, DFlash2 sequence, hot-path kernel budget, and integrated invariants/hazards.
 - [Bibliography and Scientific Context](docs/BIBLIOGRAPHY.md) -- Present-only scientific models, hardware ceilings, active subsystem context map, and open research directions.
-- [Defect and Constraint Ledger](docs/DEFECTS.md) -- Active fixed defects, silicon ceilings, and disproved optimization hypotheses (`61` entries: `44` `FIXED`, `17` `WONTFIX`).
+- [Defect and Constraint Ledger](docs/DEFECTS.md) -- Active fixed defects, silicon ceilings, and disproved optimization hypotheses (`62` entries: `45` `FIXED`, `17` `WONTFIX`).
 - [MoE Weight Cache](docs/moe-cache.md) -- In-graph lookup, compute-buffer borrowing, prompt learning, direct I/O, flags, and environment variables.
 - [Speculative Decoding (DFlash2)](docs/speculative.md) -- Block-diffusion drafting, adaptive path truncation, CLI flags, stats, and pitfalls.
 - [Function Calling and Tool Use](docs/function-calling.md) -- `--jinja`, Qwen3-Coder/Qwen4 parser, grammar constraints, and request examples.

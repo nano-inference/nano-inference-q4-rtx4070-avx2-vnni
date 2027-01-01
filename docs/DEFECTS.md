@@ -10,7 +10,7 @@ Status values:
 - `FIXED`: the change exists in the codebase and its verification check passed.
 - `WONTFIX`: kept as is (physical hardware/architectural ceiling or disproved optimization hypothesis recorded so future sessions do not repeat it), with the evidence recorded.
 
-The summary table is an index in numeric ID order (61 active entries: 44 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
+The summary table is an index in numeric ID order (62 active entries: 45 `FIXED`, 17 `WONTFIX`). If a cell disagrees with the latest status line of its entry, the entry line is authoritative.
 
 ## Hardware constraints and disproved hypotheses
 
@@ -81,3 +81,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`) and re
 | [DEF-074](defects/DEF-074.md) | 2026-12-31 | ggml-backend / ggml-cuda / nano-moe-cache / nano-context, inline `layer_inp_dev` scatter (`-80 MiB` at `ub=2048`, `-15 MiB` at `ub=512`), side-stream batched D2D + async `store_learned` (`Legacy DtoD 323.1 -> 1.86 ms`, `-99.4%`), and zero-bloat 3-stream hoisted H2D-compute pipelining (`69.39%` GPU compute hidden behind PCIe H2D, `D2D_NUM_SLOTS=16`; `22.9k` prefill `54.0 -> 16.65 s` `3.243x`, Suite B `-49.6%` to `-52.3%`, `36/36` SHA parity, `<= 11,785 MiB` VRAM, `0` reallocs, `0` swap, `0` warnings) | FIXED |
 | [DEF-075](defects/DEF-075.md) | 2026-12-31 | ggml-cuda, decouple post-graph output D2H and `ev_layer_inp_written` from trailing `cache_fill`/`cache_book` joins via `cudaEventRecordExternal` and high-priority `out_stream` (`code_190k` `argmax_d2h_stall 28.56 -> 0.00 ms`, Suite A `3-pair +0.296%`, B `+0.678%`, C `+1.272%`, `190k +0.380%`, all `CI95 > 0`, `LONG22K -0.004%`, `72/72` SHA parity, `+0 MiB` VRAM, `0` reallocs, `0` swap, `0` warnings) | FIXED |
 | [DEF-076](defects/DEF-076.md) | 2027-01-01 | nano-grammar, lazy flat UTF-8 vocab decode cache (`8.71 MiB` RAM, `0 MiB` VRAM, shared across clones) and empty `opaque_tokens` fast-path (`n_vocab = 248,320`: pre-patch `18.90 ms/call` decode-only to `3.08 ms/call` decode+reject, `6.14x`; cold first call `17.65 ms`; `ctest -L behavior 16/16`, `0` warnings) | FIXED |
+| [DEF-077](defects/DEF-077.md) | 2027-01-01 | common/sampling, keep `backend_sampling` and `n_best` active with `rbudget` and short-circuit `REASONING_BUDGET_FORCING` via `common_reasoning_budget_get_forced_token()` without full-logit readback (`13/13` `test-reasoning-budget`, `16/16` behavior CTest, live `--reasoning-budget 64` greedy `225.90/228.45` default and `198.36/225.12` `--backend-sampling` with `0` warnings, `0` steady-state reallocs, `VmSwap = 0`, `0` warnings) | FIXED |

@@ -47,6 +47,11 @@ common_reasoning_budget_state common_reasoning_budget_get_state(const struct nan
 // was recorded. Cleared when a new start sequence re-arms the sampler.
 const nano_tokens * common_reasoning_budget_get_end_match(const struct nano_sampler * smpl);
 
+// Returns the token currently forced by the sampler in REASONING_BUDGET_FORCING,
+// or NANO_TOKEN_NULL when passthrough (IDLE, COUNTING, WAITING_UTF8, DONE, or
+// no remaining forced tokens).
+nano_token common_reasoning_budget_get_forced_token(const struct nano_sampler * smpl);
+
 // Manually transition the reasoning budget sampler into the FORCING state.
 // Returns true if the transition occurred.
 bool common_reasoning_budget_force(struct nano_sampler * smpl);

@@ -293,6 +293,19 @@ const nano_tokens * common_reasoning_budget_get_end_match(const struct nano_samp
     return &ctx->end_matcher.seqs[ctx->end_match];
 }
 
+nano_token common_reasoning_budget_get_forced_token(const struct nano_sampler * smpl) {
+    if (!smpl) {
+        return NANO_TOKEN_NULL;
+    }
+
+    const auto * ctx = (const common_reasoning_budget_ctx *) smpl->ctx;
+    if (ctx->state != REASONING_BUDGET_FORCING || ctx->force_pos >= ctx->forced_tokens.size()) {
+        return NANO_TOKEN_NULL;
+    }
+
+    return ctx->forced_tokens[ctx->force_pos];
+}
+
 bool common_reasoning_budget_force(struct nano_sampler * smpl) {
     if (!smpl) {
         return false;

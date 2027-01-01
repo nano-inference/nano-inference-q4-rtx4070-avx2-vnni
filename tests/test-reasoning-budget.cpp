@@ -350,6 +350,50 @@ static void test_reasoning_budget_end_match() {
     fprintf(stderr, "  Test 'matched end sequence' passed\n");
 }
 
+static void test_reasoning_budget_get_forced_token() {
+    const std::vector<nano_token> start = {100};
+    const std::vector<nano_token> end = {101};
+    const std::vector<nano_token> forced = {102, 101};
+
+    GGML_ASSERT(common_reasoning_budget_get_forced_token(nullptr) == NANO_TOKEN_NULL);
+
+    // IDLE -> COUNTING -> FORCING -> DONE -> re-arm -> FORCING
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 1, REASONING_BUDGET_IDLE);
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == NANO_TOKEN_NULL);
+
+        nano_sampler_accept(sampler, 100); // COUNTING (rem=1)
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == NANO_TOKEN_NULL);
+
+        nano_sampler_accept(sampler, 50); // FORCING pos=0
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == 102);
+
+        nano_sampler_accept(sampler, 102); // FORCING pos=1
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == 101);
+
+        nano_sampler_accept(sampler, 101); // DONE
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == NANO_TOKEN_NULL);
+
+        // Multi-<think> re-arm
+        nano_sampler_accept(sampler, 100); // COUNTING (rem=1)
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == NANO_TOKEN_NULL);
+        nano_sampler_accept(sampler, 55); // FORCING pos=0
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == 102);
+
+        nano_sampler_free(sampler);
+    }
+
+    // Empty forced_tokens returns NANO_TOKEN_NULL even in FORCING
+    {
+        auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, {}, 0, REASONING_BUDGET_FORCING);
+        GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_FORCING);
+        GGML_ASSERT(common_reasoning_budget_get_forced_token(sampler) == NANO_TOKEN_NULL);
+        nano_sampler_free(sampler);
+    }
+
+    fprintf(stderr, "  Test 'get forced token' passed\n");
+}
+
 // UTF-8 boundary detection unit test
 // Tests common_utf8_is_complete() from reasoning-budget.h
 static void test_utf8_boundary_detection() {
@@ -511,8 +555,9 @@ int main(void) {
     test_reasoning_budget_clone_mid_forcing();
     test_reasoning_budget_force_manual();
     test_reasoning_budget_end_match();
+    test_reasoning_budget_get_forced_token();
 
-    printf("OK (12 tests passed)\n");
+    printf("OK (13 tests passed)\n");
 
     printf("Testing UTF-8 boundary detection... ");
     test_utf8_boundary_detection();
