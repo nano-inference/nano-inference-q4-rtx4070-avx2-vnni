@@ -275,11 +275,15 @@ struct moe_cache_lru {
             const float crf_b = crf_now(b);
             return crf_a != crf_b ? crf_a < crf_b : a < b;
         });
+        // Large prefill chunks touch nearly all experts per layer; evicting into the shared pool
+        // triggers a cyclic cross-layer eviction wave that forces immediate H2D re-uploads and D2D
+        // writebacks. Keep updating CRF/recency/class placement, and freeze eviction once full.
+        const bool freeze_evict = ids.size() >= (size_t) 256 * n_used && n_filled >= n_slots;
         for (int32_t e : uniq) {
             const int32_t s = slot_map[il][e];
             if (s < n_slots) {
                 move(s, class_of(make_key(il, e)));
-            } else if (crf_now(e) >= crf_learn) {
+            } else if (!freeze_evict && crf_now(e) >= crf_learn) {
                 fills.push_back({ e, insert(il, e, /*allow_hyperbolic=*/false) });
             }
         }
