@@ -1667,6 +1667,9 @@ void nano_grammar_apply_impl(const struct nano_grammar & grammar, nano_token_dat
         }
     }
 
+    // Kept alive across nano_grammar_reject_candidates() because the uncached
+    // path below stores raw pointers into candidates_decoded[i].first.data().
+    std::vector<std::pair<std::vector<uint32_t>, nano_partial_utf8>> candidates_decoded;
     nano_grammar_candidates candidates_grammar;
     candidates_grammar.reserve(cur_p->size);
     const bool has_opaque = !grammar.opaque_tokens.empty();
@@ -1698,7 +1701,6 @@ void nano_grammar_apply_impl(const struct nano_grammar & grammar, nano_token_dat
             }
         }
     } else {
-        std::vector<std::pair<std::vector<uint32_t>, nano_partial_utf8>> candidates_decoded;
         candidates_decoded.reserve(cur_p->size);
 
         for (size_t i = 0; i < cur_p->size; ++i) {
