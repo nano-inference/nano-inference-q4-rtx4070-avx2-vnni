@@ -1564,6 +1564,18 @@ float * nano_context::get_embeddings_layer_inp(uint32_t lid) {
     return embd_layer_inp[lid].data;
 }
 
+bool nano_context::get_embeddings_layer_inp_dev_rows(int32_t row0, int32_t n_rows, float * dst) {
+    if (!layer_inp_dev || !dst || row0 < 0 || n_rows <= 0 || row0 + n_rows > layer_inp_dev->ne[1]) {
+        return false;
+    }
+
+    synchronize();
+
+    const size_t row_bytes = (size_t) layer_inp_dev->nb[1];
+    ggml_backend_tensor_get(layer_inp_dev, dst, (size_t) row0 * row_bytes, (size_t) n_rows * row_bytes);
+    return true;
+}
+
 nano_token nano_context::get_sampled_token_ith(int32_t idx) {
     output_reorder();
 
@@ -4603,6 +4615,13 @@ const float * nano_get_all_logits_ith(nano_context * ctx, int32_t i) {
 
 void nano_set_embeddings_layer_inp_dev(nano_context * ctx, bool value) {
     ctx->set_embeddings_layer_inp_dev(value);
+}
+
+bool nano_get_embeddings_layer_inp_dev_rows(nano_context * ctx, int32_t row0, int32_t n_rows, float * dst) {
+    if (!ctx) {
+        return false;
+    }
+    return ctx->get_embeddings_layer_inp_dev_rows(row0, n_rows, dst);
 }
 
 bool nano_supports_embd_row(const nano_context * ctx) {

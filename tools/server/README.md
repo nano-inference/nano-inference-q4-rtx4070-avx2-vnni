@@ -77,6 +77,7 @@ See [docs/speculative.md](../../docs/speculative.md) for full details.
 | `--spec-draft-n-ubatch N` | `NANO_ARG_SPEC_DRAFT_N_UBATCH` | Draft physical batch size (`0` = same as `--ubatch-size`). |
 | `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Truncate draft when cumulative path probability falls below `P` (default: `0.40`; `0` = off). |
 | `--spec-draft-vocab-limit N` | `NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT` | `FR-Spec` drafter LM-head vocabulary prefix limit keeping trailing special tokens (default: `131072`; `0` = off). |
+| `--spec-draft-freelong N` | `NANO_ARG_SPEC_DRAFT_FREELONG` | Opt-in `FreeLong` distant-context token budget placed inside `DFlash2`'s `SWA = 2048` window at prefill end (default: `0` = off; typical `256`). |
 | `--spec-draft-p-min P` | `NANO_ARG_SPEC_DRAFT_P_MIN` | Per-step minimum selector probability (default: `0.00`). |
 | `--spec-draft-sampling MODE` | `NANO_ARG_SPEC_DRAFT_SAMPLING` | `greedy` (default) or `probabilistic`. |
 

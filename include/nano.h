@@ -853,6 +853,9 @@ extern "C" {
     // Get the input embeddings of a specific layer, mirroring nano_get_embeddings()
     NANO_API float * nano_get_embeddings_layer_inp(struct nano_context * ctx, uint32_t lid);
 
+    // Copy rows [row0, row0 + n_rows) from the device layer-input buffer into host dst (F32).
+    NANO_API bool nano_get_embeddings_layer_inp_dev_rows(struct nano_context * ctx, int32_t row0, int32_t n_rows, float * dst);
+
     // Write the enabled layer inputs to a device buffer [n_layer_inp*n_embd, n_batch] instead of host memory.
     // Row r holds the token at batch index r, layers in ascending layer id order.
     NANO_API void nano_set_embeddings_layer_inp_dev(struct nano_context * ctx, bool value);

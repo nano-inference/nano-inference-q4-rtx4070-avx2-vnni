@@ -45,6 +45,7 @@ When `-md` points to a DFlash2 GGUF, `--spec-type draft-dflash2`, `--spec-draft-
 | `--spec-draft-p-min, --draft-p-min P` | `NANO_ARG_SPEC_DRAFT_P_MIN` | Stop draft at first step with selector probability below `P` (greedy; default: `0.00`). |
 | `--spec-draft-p-path P` | `NANO_ARG_SPEC_DRAFT_P_PATH` | Stop draft where cumulative product of token probabilities falls below `P` (default: `0.40`; `0` = off). |
 | `--spec-draft-vocab-limit N` | `NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT` | `FR-Spec` drafter LM-head vocabulary prefix limit keeping trailing special tokens `[248044..248319]` (default: `131072`; `0` = off, full `248,320` vocab). |
+| `--spec-draft-freelong N` | `NANO_ARG_SPEC_DRAFT_FREELONG` | Opt-in `FreeLong` distant-context token budget placed inside `DFlash2`'s `SWA = 2048` window at prefill end using an `F16` host feature bank and rare non-recent alpha-bigram selection (default: `0` = off; typical `256`). |
 | `--spec-draft-sampling MODE` | `NANO_ARG_SPEC_DRAFT_SAMPLING` | `greedy` (default) or `probabilistic` (samples draft and verifies by rejection sampling). |
 | `--spec-draft-backend-sampling` / `--no-spec-draft-backend-sampling` | `NANO_ARG_SPEC_DRAFT_BACKEND_SAMPLING` | Offload draft sampling to backend (default: enabled). |
 | `--spec-draft-type-k, -ctkd TYPE` | `NANO_ARG_SPEC_DRAFT_CACHE_TYPE_K` | Draft K cache type. |
@@ -136,6 +137,23 @@ Adaptive truncation ablation (`--spec-draft-p-path 0`, 1 round, `2,048` tokens/c
 
 - **Suite B per-workload deltas (`4/4` positive):** `code_refactor +2.29%` (`219.54 -> 224.56`), `code_bugfix +2.94%` (`268.03 -> 275.90`), `json_inventory +1.55%` (`233.74 -> 237.36`), `log_triage +0.52%` (`250.55 -> 251.85`).
 - **Disposition:** Kept **opt-in** via `--spec-type context-copy,draft-dflash2` (default remains `draft-dflash2`). On verbatim code-edit prompts it delivers a clean `+1.81%` (`+0 MiB` VRAM, `91.7%` acceptance, `7.37` mean len); on non-copy prose/pt-BR workloads it triggers `0-1` times and adds only `~0.37-0.50 ms` of total host lookup time across the suite.
+
+#### `FreeLong` — Opt-In Long-Context Distant-Span Placement Inside `SWA = 2048` (`BIB-012`) — **APPLIED (opt-in via `--spec-draft-freelong N`, default `0`)**
+
+- **Motivation (`SWA = 2048` blind spot):** Removing `DFlash v9 Q4_K`'s `SWA = 2048` mask across an `18.7k` prompt caused attention softmax dilution and out-of-distribution RoPE collapse across **every** workload (`early_json 164.54 -> 78.27 tok/s`, `67.9% -> 15.3%`; `late_json_2 275.94 -> 94.96 tok/s`, `84.2% -> 25.5%`; `summary 166.43 -> 82.01 tok/s`, `59.4% -> 14.1%`), even though a short `205`-token sanity prompt was identical (`209/253 = 82.61%`, `mean len 5.64`). By contrast, placing only `K = 200` distant target `layer_inp` rows immediately before `1,600` recent rows inside the trained `SWA = 2048` window with compact contiguous RoPE positions lifted an oracle probe to `early_json 156.78 -> 193.65 tok/s` (`+23.5%`, `mean len 4.06 -> 6.05`) and `early_verbatim 166.67 -> 293.36 tok/s` (`+76.0%`, `mean len 3.23 -> 7.85`, `99.3%` acceptance) with `+0 MiB` extra VRAM.
+- **Design:** Added `nano_get_embeddings_layer_inp_dev_rows()` (`include/nano.h`, `src/runtime/nano-context.{h,cpp}`) and opt-in `--spec-draft-freelong N` (`common/cli/arg.cpp`, `common/cli/common.h`, `common/speculative/speculative.cpp`). When `N > 0`, prefill chunks (`n_rows > 16`) store `F16` target `layer_inp` rows (`20 KiB/tok` host RAM; `0` overhead on decode steps and `0` bytes when disabled). Once per `> n_swa` prefill before drafting, pure-CPU retrieval scores `32`-token distant blocks by rare non-special alphabetic bigrams (`>= 4` ASCII letters) from the trailing user query (stopping at the last blank-line paragraph break) that do **not** already appear in the recent `SWA` window. On a strong match (`>= 2` rare hits with IDF `>= 9.0`, or a unique `df == 1` bigram with `>= 6` letters and IDF `>= 5.2`), it places up to `N` distant rows (contiguous span starting at the first matched block within `5` blocks before `best_blk`) immediately ahead of `1,600` recent rows inside `ctx_dft`; when a later turn skips FreeLong, it restores the clean `n_swa - 64` recent window.
+- **Interleaved A-B-B-A (`18.7k` context + `short_code`, `NANO_SPEC_TAPE_TEXT=1`, `20/20` exact SHA-256 parity, `0/0` graph reallocs, `16/16` behavior tests, `0` warnings, `VmSwap = 0 kB`, peak VRAM `11,037 -> 11,037 MiB`, `VmRSS 23,493 -> 23,863 MiB` `+370 MiB`):**
+
+| Workload | `freelong = 0` (`tok/s`, `acc%`) | `freelong = 256` (`tok/s`, `acc%`) | Delta (`tok/s`) | `prompt_ms` | Parity |
+|---|---:|---:|---:|---:|---:|
+| `early_json` (non-verbatim `<2k` schema) | `163.72` (`67.9%`) | **`196.37` (`79.7%`)** | **`+19.94%`** | `16,643.4 -> 17,262.3` (`+3.72%`) | `4/4` |
+| `early_verbatim` (`<2k` schema) | `170.39` (`63.9%`) | **`275.84` (`95.8%`)** | **`+61.88%`** | `1,823.5 -> 1,844.7` (`+1.16%`) | `4/4` |
+| `late_json` (control inside SWA) | `263.26` (`87.3%`) | `233.68` (`84.4%`) | `-11.24%` | `1,827.7 -> 1,867.0` (`+2.15%`) | `4/4` |
+| `summary` (control generic prose) | `159.58` (`60.9%`) | `172.25` (`62.6%`) | `+7.94%` | `1,840.1 -> 1,845.2` (`+0.28%`) | `4/4` |
+| `short_code` (`< 2k` prompt) | `192.63` (`66.3%`) | `205.73` (`68.5%`) | `+6.80%` | `225.0 -> 200.7` (`-10.79%`) | `4/4` |
+
+- **Combo check (`context-copy,draft-dflash2 --spec-draft-freelong 256`):** `5/5` exact SHA-256 parity, `0/0` reallocs, `11,039 MiB` VRAM (`early_json 180.79`, `early_verbatim 235.74`, `late_json 216.87`, `summary 166.09`, `short_code 177.55 tok/s`).
+- **Disposition:** Kept **opt-in** (`default: 0`) because enabling it adds `20 KiB/tok` host RAM (`~370 MiB` at `18.7k` tokens, `~3.8 GiB` at `200k`), `+2.4%..+3.7%` synchronous `layer_inp_dev` D2H prefill overhead, and minor `F16` rounding drift on clean-window restore (`late_json 87.3% -> 84.4%`). Ideal for long-context code/schema/RAG sessions referencing definitions beyond `2,048` tokens.
 
 ### Evaluated and Rejected Experiments
 

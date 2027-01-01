@@ -273,6 +273,7 @@ struct common_params_speculative_draft {
     float p_path  = 0.4f; // minimum probability of the whole draft (DFlash-2), 0 = off. see docs/defects/DEF-031.md
 
     int32_t vocab_limit = 131072; // FR-Spec draft LM-head vocabulary prefix size (DFlash-2), 0 = off (full vocab)
+    int32_t freelong_k  = 0;      // FreeLong-style distant-context token budget placed inside DFlash2 SWA window, 0 = off
 
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 

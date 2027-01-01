@@ -2392,6 +2392,17 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_VOCAB_LIMIT"));
 
     add_opt(common_arg(
+        {"--spec-draft-freelong"}, "N",
+        string_format("draft-dflash2: FreeLong distant-context token budget placed inside SWA window at prefill end, 0 = off (default: %d)", params.speculative.draft.freelong_k),
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("--spec-draft-freelong must be >= 0");
+            }
+            params.speculative.draft.freelong_k = value;
+        }
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_FREELONG"));
+
+    add_opt(common_arg(
         {"--spec-context-copy-min-match"}, "N",
         string_format("minimum matching suffix length for context-copy speculative lookup (default: %d)",
             params.speculative.context_copy.min_match),

@@ -20,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -83,6 +84,24 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
     bool causal_attn      = false;
     bool use_dev_features = false;
     int32_t swa_bound     = 0;
+    int32_t n_swa_dft     = 0;
+    int32_t freelong_k    = 0;
+
+    struct fl_seq_bank {
+        std::vector<ggml_fp16_t> f16_data;
+        std::vector<uint8_t>     have;
+        bool dirty  = false;
+        bool placed = false;
+        void clear() {
+            f16_data.clear();
+            have.clear();
+            dirty  = false;
+            placed = false;
+        }
+    };
+    std::vector<fl_seq_bank> fl_banks;
+    std::vector<float>       fl_f32_buf;
+    std::vector<float>       fl_inject_buf;
 
     const int32_t * target_layer_ids   = nullptr;
     uint32_t        target_layer_ids_n = 0;
@@ -127,10 +146,17 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
 
         mask_token_id = nano_vocab_mask(nano_model_get_vocab(model_dft));
 
-        const int32_t n_swa_dft = nano_model_n_swa(model_dft);
+        n_swa_dft = nano_model_n_swa(model_dft);
         if (n_swa_dft > 1 && nano_model_meta_val_str(model_dft, "dflash.hyper_connection.count", nullptr, 0) >= 0) {
             GGML_ASSERT(nano_model_n_layer(model_dft) == nano_model_n_layer_swa(model_dft));
             swa_bound = n_swa_dft - 1 + (int32_t) nano_n_rs_seq(ctx_tgt);
+        }
+
+        if (this->params.freelong_k > 0 && n_swa_dft >= 256) {
+            freelong_k = std::min<int32_t>(this->params.freelong_k, n_swa_dft / 2);
+            fl_banks.resize(n_seq);
+            LOG_INF("%s: DFlash2 FreeLong enabled (k=%d, n_swa=%d, bank=%.2f KiB/tok F16)\n",
+                    __func__, freelong_k, n_swa_dft, (double) n_embd_enc * sizeof(ggml_fp16_t) / 1024.0);
         }
 
         const int32_t n_draft_max = block_size - 1;
@@ -213,6 +239,348 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
         }
     }
 
+    void fl_store_rows(nano_seq_id seq_id, const float * f32_rows, const common_batch & batch_in, int32_t row_beg, int32_t n_chunk) {
+        if (freelong_k <= 0 || n_chunk <= 0) {
+            return;
+        }
+        constexpr int32_t FL_MAX_POS = 262144;
+        auto & bank = fl_banks[seq_id];
+
+        nano_pos max_p = -1;
+        bool saw_zero = false;
+        for (int32_t i = 0; i < n_chunk; ++i) {
+            const nano_pos p = batch_in.tokens[row_beg + i].pos[0];
+            if (p == 0) {
+                saw_zero = true;
+            }
+            if (p > max_p && p < FL_MAX_POS) {
+                max_p = p;
+            }
+        }
+        if (max_p < 0) {
+            return;
+        }
+        if (saw_zero && !bank.have.empty()) {
+            std::fill(bank.have.begin(), bank.have.end(), 0);
+        }
+        if ((size_t) (max_p + 1) > bank.have.size()) {
+            const size_t new_n = (size_t) (max_p + 1);
+            bank.have.resize(new_n, 0);
+            bank.f16_data.resize(new_n * (size_t) n_embd_enc);
+        }
+        for (int32_t i = 0; i < n_chunk; ++i) {
+            const nano_pos p = batch_in.tokens[row_beg + i].pos[0];
+            if (p < 0 || p >= FL_MAX_POS) {
+                continue;
+            }
+            ggml_fp32_to_fp16_row(
+                    f32_rows + (size_t) i * n_embd_enc,
+                    bank.f16_data.data() + (size_t) p * (size_t) n_embd_enc,
+                    n_embd_enc);
+            bank.have[p] = 1;
+        }
+        bank.dirty = true;
+    }
+
+    bool fl_apply_placement(nano_seq_id seq_id, const nano_tokens & prompt) {
+        if (freelong_k <= 0 || seq_id < 0 || seq_id >= (nano_seq_id) fl_banks.size()) {
+            return false;
+        }
+        auto & bank = fl_banks[seq_id];
+        if (!bank.dirty) {
+            return false;
+        }
+        bank.dirty = false;
+
+        const int32_t prompt_len = (int32_t) prompt.size();
+        const int32_t dft_end = (int32_t) nano_memory_seq_pos_max(nano_get_memory(params.ctx_dft), seq_id) + 1;
+        const int32_t end_p = std::min<int32_t>(prompt_len, std::min<int32_t>(dft_end, (int32_t) bank.have.size()));
+        if (end_p <= n_swa_dft) {
+            LOG_INF("%s: FreeLong skipped (end_p=%d, prompt_len=%d, dft_end=%d, bank=%zu)\n",
+                    __func__, end_p, prompt_len, dft_end, bank.have.size());
+            return false;
+        }
+
+        const int32_t n_recent   = std::max<int32_t>(256, (n_swa_dft - 192) - freelong_k);
+        const int32_t prefix_end = end_p - n_recent;
+        constexpr int32_t BLK = 32;
+        const int32_t n_blocks = prefix_end / BLK;
+        if (n_blocks < 2) {
+            return false;
+        }
+
+        const int64_t t0_us = ggml_time_us();
+
+        // Match rare non-special BIGRAMS from the trailing user query that do NOT already appear
+        // in the recent SWA window, avoiding false triggers on boilerplate/chat-template tokens.
+        const nano_vocab * vocab = nano_model_get_vocab(nano_get_model(params.ctx_tgt));
+        auto is_special = [vocab](nano_token t) -> bool {
+            const auto attr = nano_vocab_get_attr(vocab, t);
+            return (attr & (NANO_TOKEN_ATTR_CONTROL | NANO_TOKEN_ATTR_USER_DEFINED | NANO_TOKEN_ATTR_UNUSED)) != 0 ||
+                    nano_vocab_is_eog(vocab, t);
+        };
+        auto pack_bg = [](nano_token a, nano_token b) -> uint64_t {
+            return ((uint64_t) (uint32_t) a << 32) | (uint32_t) b;
+        };
+
+        auto is_alpha_bigram = [vocab](nano_token a, nano_token b, int * out_alpha = nullptr) -> bool {
+            char ba[64] = {}, bb[64] = {};
+            const int na = nano_token_to_piece(vocab, a, ba, sizeof(ba) - 1, 0, false);
+            const int nb = nano_token_to_piece(vocab, b, bb, sizeof(bb) - 1, 0, false);
+            int n_alpha = 0;
+            for (int i = 0; i < na; ++i) {
+                if ((ba[i] >= 'A' && ba[i] <= 'Z') || (ba[i] >= 'a' && ba[i] <= 'z')) {
+                    ++n_alpha;
+                }
+            }
+            for (int i = 0; i < nb; ++i) {
+                if ((bb[i] >= 'A' && bb[i] <= 'Z') || (bb[i] >= 'a' && bb[i] <= 'z')) {
+                    ++n_alpha;
+                }
+            }
+            if (out_alpha) *out_alpha = n_alpha;
+            return n_alpha >= 4;
+        };
+
+        int32_t q_end = prompt_len;
+        for (int32_t p = prompt_len - 1; p >= std::max<int32_t>(prefix_end, prompt_len - 48); --p) {
+            if (is_special(prompt[p])) {
+                q_end = p;
+            }
+        }
+        int32_t q_beg = std::max<int32_t>(prefix_end, q_end - 64);
+        // Stop at the last blank-line paragraph break so preceding document context is excluded from the query.
+        for (int32_t p = q_end - 4; p >= q_beg; --p) {
+            char bp[16] = {};
+            const int np = nano_token_to_piece(vocab, prompt[p], bp, sizeof(bp) - 1, 0, false);
+            if (np >= 2 && bp[np - 2] == '\n' && bp[np - 1] == '\n') {
+                q_beg = p + 1;
+                break;
+            }
+        }
+        if (q_end - q_beg < 2) {
+            return false;
+        }
+
+        auto * ctx_dft = params.ctx_dft;
+        const int32_t n_ubatch = (int32_t) nano_n_ubatch(ctx_dft);
+        auto inject_positions = [&](const int32_t * orig_pos, int32_t src_pos0, int32_t count, nano_pos dst_pos0) -> bool {
+            for (int32_t off = 0; off < count; off += n_ubatch) {
+                const int32_t nc = std::min(n_ubatch, count - off);
+                fl_inject_buf.resize((size_t) nc * n_embd_enc);
+                batch_inject.clear();
+                for (int32_t j = 0; j < nc; ++j) {
+                    const int32_t sp = orig_pos ? orig_pos[off + j] : (src_pos0 + off + j);
+                    const nano_pos dp = dst_pos0 + off + j;
+                    float * dst_row = fl_inject_buf.data() + (size_t) j * n_embd_enc;
+                    ggml_fp16_to_fp32_row(bank.f16_data.data() + (size_t) sp * (size_t) n_embd_enc, dst_row, n_embd_enc);
+                    const nano_pos pos_arr[4] = { dp, dp, dp, 0 };
+                    batch_inject.add_embd({ dst_row, 1, (size_t) n_embd_enc }, pos_arr, seq_id, false);
+                }
+                if (nano_process(ctx_dft, NANO_PROCESS_TYPE_DECODE, batch_inject.get()) != 0) {
+                    LOG_WRN("%s: FreeLong inject failed (seq=%d, count=%d)\n", __func__, (int) seq_id, nc);
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        auto restore_recent_if_needed = [&]() {
+            if (!bank.placed) {
+                return;
+            }
+            const int32_t n_restore = std::min<int32_t>(end_p, n_swa_dft - 64);
+            const int32_t r_start   = end_p - n_restore;
+            for (int32_t p = r_start; p < end_p; ++p) {
+                if (!bank.have[p]) {
+                    return;
+                }
+            }
+            nano_memory_seq_rm(nano_get_memory(ctx_dft), seq_id, -1, -1);
+            if (inject_positions(nullptr, r_start, n_restore, r_start)) {
+                bank.placed = false;
+                LOG_INF("%s: FreeLong restored clean recent window [%d..%d]\n", __func__, r_start, end_p - 1);
+            }
+        };
+
+        std::unordered_map<uint64_t, uint8_t> recent_bg;
+        recent_bg.reserve((size_t) std::min<int32_t>(n_recent, 2048));
+        for (int32_t p = prefix_end; p + 1 < q_beg; ++p) {
+            recent_bg[pack_bg(prompt[p], prompt[p + 1])] = 1;
+        }
+        std::unordered_map<uint64_t, int32_t> q_bg_df;
+        q_bg_df.reserve((size_t) (q_end - q_beg));
+        for (int32_t p = q_beg; p + 1 < q_end; ++p) {
+            const nano_token a = prompt[p];
+            const nano_token b = prompt[p + 1];
+            if (!is_special(a) && !is_special(b) && is_alpha_bigram(a, b)) {
+                const uint64_t key = pack_bg(a, b);
+                if (recent_bg.find(key) == recent_bg.end()) {
+                    q_bg_df.emplace(key, 0);
+                }
+            }
+        }
+        if (q_bg_df.empty()) {
+            restore_recent_if_needed();
+            LOG_INF("%s: FreeLong skipped (no non-recent query bigrams)\n", __func__);
+            return false;
+        }
+
+        std::unordered_map<uint64_t, int32_t> bg_last_blk;
+        bg_last_blk.reserve(q_bg_df.size());
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            const int32_t p0 = b * BLK;
+            const int32_t p1 = std::min(p0 + BLK, prefix_end - 1);
+            for (int32_t p = p0; p < p1; ++p) {
+                const uint64_t key = pack_bg(prompt[p], prompt[p + 1]);
+                auto it = q_bg_df.find(key);
+                if (it != q_bg_df.end()) {
+                    auto & lb = bg_last_blk[key];
+                    if (lb != b + 1) {
+                        lb = b + 1;
+                        it->second += 1;
+                    }
+                }
+            }
+        }
+
+        std::unordered_map<uint64_t, float> q_bg_idf;
+        q_bg_idf.reserve(q_bg_df.size());
+        for (const auto & kv : q_bg_df) {
+            const int32_t df = kv.second;
+            if (df > 0 && df <= 4 && df * 8 <= n_blocks) {
+                q_bg_idf[kv.first] = std::log(1.0f + (float) n_blocks / (1.0f + (float) df));
+            }
+        }
+        if (q_bg_idf.empty()) {
+            restore_recent_if_needed();
+            LOG_INF("%s: FreeLong skipped (no rare non-recent query bigrams matched)\n", __func__);
+            return false;
+        }
+
+        std::vector<float> blk_score(n_blocks, 0.0f);
+        std::vector<int32_t> blk_hits(n_blocks, 0);
+        bg_last_blk.clear();
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            const int32_t p0 = b * BLK;
+            const int32_t p1 = std::min(p0 + BLK, prefix_end - 1);
+            float s = 0.0f;
+            int32_t h = 0;
+            for (int32_t p = p0; p < p1; ++p) {
+                const uint64_t key = pack_bg(prompt[p], prompt[p + 1]);
+                auto it = q_bg_idf.find(key);
+                if (it != q_bg_idf.end()) {
+                    auto & lb = bg_last_blk[key];
+                    if (lb != b + 1) {
+                        lb = b + 1;
+                        s += it->second;
+                        h += 1;
+                    }
+                }
+            }
+            blk_score[b] = s;
+            blk_hits[b]  = h;
+        }
+
+        float best_score = 0.0f;
+        int32_t best_blk = -1;
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            if (blk_score[b] > best_score) {
+                best_score = blk_score[b];
+                best_blk = b;
+            }
+        }
+        // Require either >= 2 rare alpha-bigram hits OR 1 unique (df==1) alpha-bigram with strong IDF (>= 5.2).
+        bool strong_single = false;
+        if (best_blk >= 0 && blk_hits[best_blk] == 1 && best_score >= 5.2f) {
+            const int32_t p0 = best_blk * BLK;
+            const int32_t p1 = std::min(p0 + BLK, prefix_end - 1);
+            for (int32_t p = p0; p < p1; ++p) {
+                const uint64_t key = pack_bg(prompt[p], prompt[p + 1]);
+                auto it = q_bg_df.find(key);
+                int n_alpha = 0;
+                if (it != q_bg_df.end() && it->second == 1 && is_alpha_bigram(prompt[p], prompt[p + 1], &n_alpha) && n_alpha >= 6) {
+                    strong_single = true;
+                    break;
+                }
+            }
+        }
+        if (best_blk < 0 || (!strong_single && (blk_hits[best_blk] < 2 || best_score < 9.0f))) {
+            restore_recent_if_needed();
+            LOG_INF("%s: FreeLong skipped (best_bg_idf=%.2f, hits=%d at blk=%d)\n",
+                    __func__, (double) best_score, best_blk >= 0 ? blk_hits[best_blk] : 0, best_blk);
+            return false;
+        }
+
+        // Select the top rare-bigram anchor block plus its contiguous span (preferring starting at the first
+        // matched block within 6 blocks before best_blk so full schema/function headers are included).
+        const int32_t max_blocks = std::max<int32_t>(1, freelong_k / BLK);
+        std::vector<uint8_t> chosen(n_blocks, 0);
+        int32_t n_chosen = 0;
+        auto pick = [&](int32_t b) {
+            if (b >= 0 && b < n_blocks && !chosen[b] && n_chosen < max_blocks) {
+                chosen[b] = 1;
+                n_chosen += 1;
+            }
+        };
+
+        int32_t span_start = best_blk;
+        for (int32_t b = std::max<int32_t>(0, best_blk - 5); b < best_blk; ++b) {
+            if (blk_hits[b] > 0) {
+                span_start = b;
+                break;
+            }
+        }
+        const int32_t anchor_span = std::min<int32_t>(6, max_blocks);
+        for (int32_t d = 0; d < anchor_span && n_chosen < max_blocks; ++d) {
+            pick(span_start + d);
+        }
+
+        std::vector<int32_t> far_pos;
+        far_pos.reserve((size_t) n_chosen * BLK);
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            if (!chosen[b]) {
+                continue;
+            }
+            const int32_t p0 = b * BLK;
+            const int32_t p1 = std::min(p0 + BLK, prefix_end);
+            for (int32_t p = p0; p < p1; ++p) {
+                if (bank.have[p] && !is_special(prompt[p])) {
+                    far_pos.push_back(p);
+                }
+            }
+        }
+        if (far_pos.empty()) {
+            restore_recent_if_needed();
+            return false;
+        }
+        for (int32_t p = prefix_end; p < end_p; ++p) {
+            if (!bank.have[p]) {
+                LOG_INF("%s: FreeLong skipped (missing recent row p=%d in [%d..%d))\n", __func__, p, prefix_end, end_p);
+                return false;
+            }
+        }
+
+        const int32_t n_far = (int32_t) far_pos.size();
+        const nano_pos base_pos = (nano_pos) prefix_end - n_far;
+
+        nano_memory_seq_rm(nano_get_memory(ctx_dft), seq_id, -1, -1);
+
+        if (!inject_positions(far_pos.data(), 0, n_far, base_pos)) {
+            return false;
+        }
+        if (!inject_positions(nullptr, prefix_end, n_recent, prefix_end)) {
+            return false;
+        }
+
+        bank.placed = true;
+        const double dt_ms = (double) (ggml_time_us() - t0_us) / 1000.0;
+        LOG_INF("%s: FreeLong placed %d far (%d..%d, best_bg_idf=%.2f, hits=%d) + %d recent at [%d..%d] in %.2f ms\n",
+                __func__, n_far, far_pos.front(), far_pos.back(), (double) best_score, blk_hits[best_blk],
+                n_recent, (int) base_pos, end_p - 1, dt_ms);
+        return true;
+    }
+
     bool process(const common_batch & batch_in) override {
         if (batch_in.size() <= 0 || !batch_in.has_token()) {
             return true;
@@ -263,6 +631,12 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
                 const int32_t n_chunk = std::min(n_ubatch, n_rows - offset);
 
                 if (use_dev_features) {
+                    if (freelong_k > 0 && n_rows > 16) {
+                        fl_f32_buf.resize((size_t) n_chunk * n_embd_enc);
+                        if (nano_get_embeddings_layer_inp_dev_rows(ctx_tgt, i_batch_beg[seq_id] + offset, n_chunk, fl_f32_buf.data())) {
+                            fl_store_rows(seq_id, fl_f32_buf.data(), batch_in, i_batch_beg[seq_id] + offset, n_chunk);
+                        }
+                    }
                     batch_inject.clear();
                     for (int32_t i = 0; i < n_chunk; ++i) {
                         const int32_t   row        = i_batch_beg[seq_id] + offset + i;
@@ -289,6 +663,9 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
                         const float * src = layer + (size_t) (i_batch_beg[seq_id] + offset + i) * n_embd_tgt;
                         std::memcpy(dst, src, (size_t) n_embd_tgt * sizeof(float));
                     }
+                }
+                if (freelong_k > 0 && n_rows > 16) {
+                    fl_store_rows(seq_id, features_buf.data(), batch_in, i_batch_beg[seq_id] + offset, n_chunk);
                 }
 
                 batch_inject.clear();
@@ -319,6 +696,10 @@ struct common_speculative_impl_dflash2 final : public common_speculative_impl {
             auto & dp = dparams[seq_id];
             if (!dp.drafting) {
                 continue;
+            }
+
+            if (freelong_k > 0 && dp.prompt) {
+                fl_apply_placement(seq_id, *dp.prompt);
             }
 
             const int32_t n = (int32_t) dp.pos0;
