@@ -1147,6 +1147,7 @@ static const char * ggml_backend_cuda_get_name(ggml_backend_t backend) {
 static void ggml_backend_cuda_free(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
+    ggml_cuda_internal_async_flush_pending(*cuda_ctx);
     delete cuda_ctx;
     delete backend;
 }
@@ -1197,7 +1198,8 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
 
     GGML_ASSERT(ggml_backend_buffer_is_cuda(buf) && buf->buft->device == backend->device && "unsupported buffer type");
 
-    CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
+    cudaStream_t stream = ggml_cuda_internal_async_prepare_output_stream(*cuda_ctx, (const char *) tensor->data + offset, size);
+    CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, stream));
 }
 
 static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data,
@@ -1221,8 +1223,9 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const 
 
     GGML_ASSERT(ggml_backend_buffer_is_cuda(buf) && buf->buft->device == backend->device && "unsupported buffer type");
 
+    cudaStream_t stream = ggml_cuda_internal_async_prepare_output_stream(*cuda_ctx, (const char *) tensor->data + offset, stride_tensor * n_copies);
     CUDA_CHECK(cudaMemcpy2DAsync(
-        data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
+        data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, stream));
 }
 
 static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
@@ -1245,6 +1248,9 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
     // device -> device copy
     ggml_backend_cuda_context * cuda_ctx_src = (ggml_backend_cuda_context *) backend_src->context;
     ggml_backend_cuda_context * cuda_ctx_dst = (ggml_backend_cuda_context *) backend_dst->context;
+
+    ggml_cuda_internal_async_invalidate_output_stream(*cuda_ctx_src);
+    ggml_cuda_internal_async_invalidate_output_stream(*cuda_ctx_dst);
 
     ggml_backend_cuda_buffer_context * buf_ctx_src = (ggml_backend_cuda_buffer_context *) buf_src->context;
     ggml_backend_cuda_buffer_context * buf_ctx_dst = (ggml_backend_cuda_buffer_context *) buf_dst->context;
@@ -1287,7 +1293,25 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
 
 static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
+    ggml_cuda_internal_async & as = *cuda_ctx->internal_async;
 
+    if (as.out_stream_used && as.out_stream != nullptr) {
+        if (!ggml_cuda_internal_async_serve(*cuda_ctx, as.out_stream)) {
+            CUDA_CHECK(cudaStreamSynchronize(as.out_stream));
+        }
+        as.compute_done_armed     = false;
+        as.out_stream_waited      = false;
+        as.out_stream_used        = false;
+        as.active_deferred_ranges = nullptr;
+        as.fills_pending          = true;
+        return;
+    }
+
+    as.compute_done_armed     = false;
+    as.out_stream_waited      = false;
+    as.out_stream_used        = false;
+    as.active_deferred_ranges = nullptr;
+    as.fills_pending          = false;
     if (!ggml_cuda_internal_async_serve(*cuda_ctx)) {
         CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
     }
@@ -1590,6 +1614,20 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 chunk_ops++;
             }
 
+            if (use_cuda_graph && cuda_graph_update_required) {
+                ggml_cuda_internal_async_record_compute_done(
+                    *cuda_ctx, true, graph->deferred_ranges, graph->has_compute_done_event);
+            } else if (!use_cuda_graph) {
+                bool recorded = false;
+                ggml_cuda_internal_async_record_compute_done(
+                    *cuda_ctx, false, cuda_ctx->internal_async->direct_deferred_ranges, recorded);
+                if (recorded) {
+                    cuda_ctx->internal_async->compute_done_armed     = true;
+                    cuda_ctx->internal_async->out_stream_waited      = false;
+                    cuda_ctx->internal_async->out_stream_used        = false;
+                    cuda_ctx->internal_async->active_deferred_ranges = &cuda_ctx->internal_async->direct_deferred_ranges;
+                }
+            }
             ggml_cuda_internal_async_join(*cuda_ctx, nullptr);
         }
 
@@ -1618,6 +1656,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         for (cudaGraphExec_t instance : graph->instances) {
             CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
         }
+        if (graph->has_compute_done_event) {
+            cuda_ctx->internal_async->compute_done_armed     = true;
+            cuda_ctx->internal_async->out_stream_waited      = false;
+            cuda_ctx->internal_async->out_stream_used        = false;
+            cuda_ctx->internal_async->active_deferred_ranges = &graph->deferred_ranges;
+        }
     }
 }
 
@@ -1634,6 +1678,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     ggml_cuda_set_device(cuda_ctx->device);
+    ggml_cuda_internal_async_flush_pending(*cuda_ctx);
+    ggml_cuda_internal_async_invalidate_output_stream(*cuda_ctx);
 
     bool use_cuda_graph             = false;
     bool cuda_graph_update_required = false;
@@ -1699,7 +1745,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 static void ggml_backend_cuda_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
-    CUDA_CHECK(cudaEventRecord((cudaEvent_t)event->context, cuda_ctx->stream()));
+    cudaStream_t stream = ggml_cuda_internal_async_prepare_event_stream(*cuda_ctx);
+    CUDA_CHECK(cudaEventRecord((cudaEvent_t)event->context, stream));
 }
 
 static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {

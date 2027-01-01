@@ -20,8 +20,16 @@ bool ggml_cuda_op_internal(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 // internal ops that run on side streams next to the nodes after them, per backend context
 struct ggml_cuda_internal_async {
     cudaStream_t streams[5] = {};
+    cudaStream_t out_stream = nullptr;         // high-priority stream for post-graph D2H / events before trailing fill join
     cudaEvent_t  event      = nullptr;
-    cudaEvent_t  event_call = nullptr; // the arguments of the last host call are in host memory
+    cudaEvent_t  event_call = nullptr;         // the arguments of the last host call are in host memory
+    cudaEvent_t  event_compute_done = nullptr; // external event recorded on main stream right before final fill/book join
+    bool         compute_done_armed = false;   // true after launching a graph that recorded event_compute_done
+    bool         out_stream_waited  = false;   // true once out_stream has waited on event_compute_done for current launch
+    bool         out_stream_used    = false;   // true when post-graph D2H/event_record ran on out_stream without conflicting reads
+    bool         fills_pending      = false;   // true after synchronize() synced out_stream while main stream finishes trailing fills
+    const std::vector<std::pair<uintptr_t, uintptr_t>> * active_deferred_ranges = nullptr;
+    std::vector<std::pair<uintptr_t, uintptr_t>>         direct_deferred_ranges; // used when !use_cuda_graph
 
     std::vector<const ggml_tensor *> fills; // copies that did not join yet, in turn on the first streams
     std::vector<const ggml_tensor *> books; // book ops that did not join yet, on the stream after them
@@ -64,7 +72,18 @@ bool ggml_cuda_internal_async_reads(const ggml_backend_cuda_context & ctx, const
 
 // before the backend waits for its stream: call the functions of the host calls of the stream, until it is idle;
 // returns true if the caller's stream has already been synchronized
-bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx);
+bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx, cudaStream_t wait_stream = nullptr);
+
+// decouple post-graph D2H and event_record from trailing cache_fill / cache_book joins
+void ggml_cuda_internal_async_record_compute_done(
+    ggml_backend_cuda_context & ctx, bool capturing,
+    std::vector<std::pair<uintptr_t, uintptr_t>> & out_deferred_ranges,
+    bool & out_recorded);
+cudaStream_t ggml_cuda_internal_async_prepare_output_stream(
+    ggml_backend_cuda_context & ctx, const void * ptr, size_t size);
+cudaStream_t ggml_cuda_internal_async_prepare_event_stream(ggml_backend_cuda_context & ctx);
+void ggml_cuda_internal_async_flush_pending(ggml_backend_cuda_context & ctx);
+void ggml_cuda_internal_async_invalidate_output_stream(ggml_backend_cuda_context & ctx);
 
 // before a graph is queued: the thread that calls the functions of the host calls polls their doorbells
 void ggml_cuda_internal_async_arm(ggml_backend_cuda_context & ctx);

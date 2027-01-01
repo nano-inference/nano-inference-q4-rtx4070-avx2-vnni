@@ -533,6 +533,12 @@ ggml_cuda_internal_async::~ggml_cuda_internal_async() {
     if (event_call != nullptr) {
         CUDA_CHECK(cudaEventDestroy(event_call));
     }
+    if (event_compute_done != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(event_compute_done));
+    }
+    if (out_stream != nullptr) {
+        CUDA_CHECK(cudaStreamDestroy(out_stream));
+    }
     for (cudaStream_t stream : streams) {
         if (stream != nullptr) {
             CUDA_CHECK(cudaStreamDestroy(stream));
@@ -610,15 +616,115 @@ void ggml_cuda_internal_async_join(ggml_backend_cuda_context & ctx, const ggml_t
     }
 }
 
-bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx) {
+static void append_tensor_range(std::vector<std::pair<uintptr_t, uintptr_t>> & ranges, const ggml_tensor * t) {
+    uintptr_t lo = 0, hi = 0;
+    ggml_cuda_tensor_span(t, lo, hi);
+    if (lo != 0 && hi > lo) {
+        ranges.emplace_back(lo, hi);
+    }
+}
+
+void ggml_cuda_internal_async_record_compute_done(
+        ggml_backend_cuda_context & ctx, bool capturing,
+        std::vector<std::pair<uintptr_t, uintptr_t>> & out_deferred_ranges,
+        bool & out_recorded) {
+    out_deferred_ranges.clear();
+    out_recorded = false;
+    ggml_cuda_internal_async & as = *ctx.internal_async;
+    if ((as.fills.empty() && as.books.empty()) || !as.calls.empty()) {
+        return;
+    }
+    for (const ggml_tensor * f : as.fills) {
+        append_tensor_range(out_deferred_ranges, f->src[1]);
+    }
+    for (const ggml_tensor * book : as.books) {
+        append_tensor_range(out_deferred_ranges, book);
+        append_tensor_range(out_deferred_ranges, book->src[2]);
+        append_tensor_range(out_deferred_ranges, book->src[3]);
+        append_tensor_range(out_deferred_ranges, book->src[4]);
+    }
+    if (as.event_compute_done == nullptr) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&as.event_compute_done, cudaEventDisableTiming));
+    }
+    if (capturing) {
+        CUDA_CHECK(cudaEventRecordWithFlags(as.event_compute_done, ctx.stream(), cudaEventRecordExternal));
+    } else {
+        CUDA_CHECK(cudaEventRecord(as.event_compute_done, ctx.stream()));
+    }
+    out_recorded = true;
+}
+
+static cudaStream_t ensure_out_stream_ready(ggml_cuda_internal_async & as) {
+    if (as.out_stream == nullptr) {
+        int low_prio = 0, high_prio = 0;
+        CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&low_prio, &high_prio));
+        CUDA_CHECK(cudaStreamCreateWithPriority(&as.out_stream, cudaStreamNonBlocking, high_prio));
+    }
+    if (!as.out_stream_waited) {
+        CUDA_CHECK(cudaStreamWaitEvent(as.out_stream, as.event_compute_done, 0));
+        as.out_stream_waited = true;
+    }
+    as.out_stream_used = true;
+    return as.out_stream;
+}
+
+void ggml_cuda_internal_async_invalidate_output_stream(ggml_backend_cuda_context & ctx) {
+    ggml_cuda_internal_async & as = *ctx.internal_async;
+    as.compute_done_armed     = false;
+    as.out_stream_waited      = false;
+    as.out_stream_used        = false;
+    as.active_deferred_ranges = nullptr;
+}
+
+cudaStream_t ggml_cuda_internal_async_prepare_output_stream(
+        ggml_backend_cuda_context & ctx, const void * ptr, size_t size) {
+    ggml_cuda_internal_async & as = *ctx.internal_async;
+    if (!as.compute_done_armed) {
+        return ctx.stream();
+    }
+    if (size > 0 && as.active_deferred_ranges != nullptr) {
+        const uintptr_t lo = (uintptr_t) ptr;
+        const uintptr_t hi = lo + size;
+        for (const auto & r : *as.active_deferred_ranges) {
+            if (lo < r.second && r.first < hi) {
+                ggml_cuda_internal_async_invalidate_output_stream(ctx);
+                return ctx.stream();
+            }
+        }
+    }
+    return ensure_out_stream_ready(as);
+}
+
+cudaStream_t ggml_cuda_internal_async_prepare_event_stream(ggml_backend_cuda_context & ctx) {
+    ggml_cuda_internal_async & as = *ctx.internal_async;
+    if (!as.compute_done_armed) {
+        return ctx.stream();
+    }
+    return ensure_out_stream_ready(as);
+}
+
+void ggml_cuda_internal_async_flush_pending(ggml_backend_cuda_context & ctx) {
+    ggml_cuda_internal_async & as = *ctx.internal_async;
+    if (as.out_stream_used && as.out_stream != nullptr) {
+        CUDA_CHECK(cudaStreamSynchronize(as.out_stream));
+        as.out_stream_used = false;
+    }
+    if (as.fills_pending) {
+        CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
+        as.fills_pending = false;
+    }
+}
+
+bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx, cudaStream_t wait_stream) {
     ggml_cuda_internal_async & as = *ctx.internal_async;
     if (as.requests.empty()) {
         return false;
     }
+    cudaStream_t target_stream = wait_stream != nullptr ? wait_stream : ctx.stream();
     if (as.poller.joinable()) {
         as.n_waiters.fetch_add(1, std::memory_order_acq_rel);
         ggml_cuda_internal_async_wake(as);
-        CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
+        CUDA_CHECK(cudaStreamSynchronize(target_stream));
         as.n_waiters.fetch_sub(1, std::memory_order_release);
         (void) ((volatile int32_t *) as.bell)[CUDA_HOST_CALL_DONE];
         std::atomic_thread_fence(std::memory_order_acquire);
@@ -628,7 +734,7 @@ bool ggml_cuda_internal_async_serve(ggml_backend_cuda_context & ctx) {
     for (;;) {
         host_call_serve(as);
         if ((++poll & 63) == 0) {
-            if (cudaStreamQuery(ctx.stream()) != cudaErrorNotReady) {
+            if (cudaStreamQuery(target_stream) != cudaErrorNotReady) {
                 break;
             }
         } else {
