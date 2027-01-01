@@ -711,7 +711,9 @@ struct ggml_backend_cuda_context {
     }
 
     static constexpr size_t D2D_MAX_DESCS = 512;
-    static constexpr int    D2D_NUM_SLOTS = 16;
+    static constexpr int    D2D_NUM_SLOTS   = 16;
+    static constexpr int    D2D_NUM_PENDING = 4;
+    static constexpr int    H2D_NUM_EVENTS  = 4;
     cudaEvent_t d2d_start_event                = nullptr;
     cudaEvent_t d2d_slot_events[D2D_NUM_SLOTS] = {};
     bool        d2d_slot_armed[D2D_NUM_SLOTS]  = {};
@@ -719,11 +721,16 @@ struct ggml_backend_cuda_context {
     void *      d2d_dev_descs                  = nullptr;
     bool        d2d_alloc_failed               = false;
     int         d2d_slot_idx                   = 0;
-    int         d2d_pending_slot               = -1;
+    int         d2d_pending_slots[D2D_NUM_PENDING] = { -1, -1, -1, -1 };
+    int         d2d_pending_head               = 0;
+    int         d2d_pending_tail               = 0;
+    int         d2d_pending_count              = 0;
     int         d2d_store_slot                 = -1;
     cudaEvent_t h2d_start_event                = nullptr;
-    cudaEvent_t h2d_done_event                 = nullptr;
-    bool        h2d_active                     = false;
+    cudaEvent_t h2d_done_events[H2D_NUM_EVENTS] = {};
+    int         h2d_done_head                  = 0;
+    int         h2d_done_tail                  = 0;
+    int         h2d_done_count                 = 0;
 
     ~ggml_backend_cuda_context();
 

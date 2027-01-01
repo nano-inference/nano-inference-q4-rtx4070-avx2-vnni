@@ -324,7 +324,7 @@ bool ggml_cuda_batch_copy_d2d_begin(ggml_backend_cuda_context * cuda_ctx, const 
     if (cuda_ctx == nullptr) {
         return false;
     }
-    if (cuda_ctx->d2d_pending_slot >= 0) {
+    if (cuda_ctx->d2d_pending_count >= ggml_backend_cuda_context::D2D_NUM_PENDING) {
         ggml_cuda_batch_copy_d2d_join(cuda_ctx);
     }
     cudaEvent_t wait_event = nullptr;
@@ -338,17 +338,22 @@ bool ggml_cuda_batch_copy_d2d_begin(ggml_backend_cuda_context * cuda_ctx, const 
     if (!ggml_cuda_batch_copy_d2d_launch(cuda_ctx, copies, count, wait_event, &slot)) {
         return false;
     }
-    cuda_ctx->d2d_pending_slot = slot;
+    cuda_ctx->d2d_pending_slots[cuda_ctx->d2d_pending_tail] = slot;
+    cuda_ctx->d2d_pending_tail = (cuda_ctx->d2d_pending_tail + 1) % ggml_backend_cuda_context::D2D_NUM_PENDING;
+    cuda_ctx->d2d_pending_count++;
     return true;
 }
 
 void ggml_cuda_batch_copy_d2d_join(ggml_backend_cuda_context * cuda_ctx) {
-    if (cuda_ctx == nullptr || cuda_ctx->d2d_pending_slot < 0) {
+    if (cuda_ctx == nullptr || cuda_ctx->d2d_pending_count <= 0) {
         return;
     }
     ggml_cuda_set_device(cuda_ctx->device);
-    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->d2d_slot_events[cuda_ctx->d2d_pending_slot], 0));
-    cuda_ctx->d2d_pending_slot = -1;
+    const int slot = cuda_ctx->d2d_pending_slots[cuda_ctx->d2d_pending_head];
+    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->d2d_slot_events[slot], 0));
+    cuda_ctx->d2d_pending_slots[cuda_ctx->d2d_pending_head] = -1;
+    cuda_ctx->d2d_pending_head = (cuda_ctx->d2d_pending_head + 1) % ggml_backend_cuda_context::D2D_NUM_PENDING;
+    cuda_ctx->d2d_pending_count--;
 }
 
 bool ggml_cuda_batch_copy_d2d_store(ggml_backend_cuda_context * cuda_ctx, const ggml_cuda_d2d_copy_desc * copies, size_t count, bool join_main) {
@@ -386,11 +391,13 @@ bool ggml_cuda_prefetch_mark(ggml_backend_cuda_context * cuda_ctx) {
             return false;
         }
     }
-    if (cuda_ctx->h2d_done_event == nullptr) {
-        if (cudaEventCreateWithFlags(&cuda_ctx->h2d_done_event, cudaEventDisableTiming) != cudaSuccess) {
-            (void) cudaGetLastError();
-            cuda_ctx->h2d_done_event = nullptr;
-            return false;
+    for (int i = 0; i < ggml_backend_cuda_context::H2D_NUM_EVENTS; ++i) {
+        if (cuda_ctx->h2d_done_events[i] == nullptr) {
+            if (cudaEventCreateWithFlags(&cuda_ctx->h2d_done_events[i], cudaEventDisableTiming) != cudaSuccess) {
+                (void) cudaGetLastError();
+                cuda_ctx->h2d_done_events[i] = nullptr;
+                return false;
+            }
         }
     }
     CUDA_CHECK(cudaEventRecord(cuda_ctx->h2d_start_event, cuda_ctx->stream()));
@@ -398,8 +405,14 @@ bool ggml_cuda_prefetch_mark(ggml_backend_cuda_context * cuda_ctx) {
 }
 
 bool ggml_cuda_h2d_begin(ggml_backend_cuda_context * cuda_ctx) {
-    if (cuda_ctx == nullptr || cuda_ctx->h2d_start_event == nullptr || cuda_ctx->h2d_done_event == nullptr || cuda_ctx->curr_stream_no != 0) {
+    if (cuda_ctx == nullptr || cuda_ctx->h2d_start_event == nullptr || cuda_ctx->curr_stream_no != 0) {
         return false;
+    }
+    if (cuda_ctx->h2d_done_events[cuda_ctx->h2d_done_tail] == nullptr) {
+        return false;
+    }
+    if (cuda_ctx->h2d_done_count >= ggml_backend_cuda_context::H2D_NUM_EVENTS) {
+        ggml_cuda_h2d_join(cuda_ctx);
     }
     ggml_cuda_set_device(cuda_ctx->device);
     cudaStream_t h2d_stream = cuda_ctx->stream(cuda_ctx->device, 2);
@@ -419,18 +432,20 @@ void ggml_cuda_h2d_copy(ggml_backend_cuda_context * cuda_ctx, ggml_tensor * dst,
 }
 
 void ggml_cuda_h2d_end(ggml_backend_cuda_context * cuda_ctx) {
-    if (cuda_ctx == nullptr || cuda_ctx->h2d_done_event == nullptr) {
+    if (cuda_ctx == nullptr || cuda_ctx->h2d_done_events[cuda_ctx->h2d_done_tail] == nullptr) {
         return;
     }
-    CUDA_CHECK(cudaEventRecord(cuda_ctx->h2d_done_event, cuda_ctx->stream(cuda_ctx->device, 2)));
-    cuda_ctx->h2d_active = true;
+    CUDA_CHECK(cudaEventRecord(cuda_ctx->h2d_done_events[cuda_ctx->h2d_done_tail], cuda_ctx->stream(cuda_ctx->device, 2)));
+    cuda_ctx->h2d_done_tail = (cuda_ctx->h2d_done_tail + 1) % ggml_backend_cuda_context::H2D_NUM_EVENTS;
+    cuda_ctx->h2d_done_count++;
 }
 
 void ggml_cuda_h2d_join(ggml_backend_cuda_context * cuda_ctx) {
-    if (cuda_ctx == nullptr || !cuda_ctx->h2d_active) {
+    if (cuda_ctx == nullptr || cuda_ctx->h2d_done_count <= 0) {
         return;
     }
     ggml_cuda_set_device(cuda_ctx->device);
-    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->h2d_done_event, 0));
-    cuda_ctx->h2d_active = false;
+    CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), cuda_ctx->h2d_done_events[cuda_ctx->h2d_done_head], 0));
+    cuda_ctx->h2d_done_head = (cuda_ctx->h2d_done_head + 1) % ggml_backend_cuda_context::H2D_NUM_EVENTS;
+    cuda_ctx->h2d_done_count--;
 }

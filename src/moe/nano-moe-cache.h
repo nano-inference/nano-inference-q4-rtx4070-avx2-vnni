@@ -107,6 +107,10 @@ public:
     // returns a contiguous device bank pointer covering experts [0, n_expert) when frozen and layout-compatible with dst, else nullptr
     void * contiguous_bank_ptr(ggml_backend_t backend, const ggml_tensor * w, const ggml_tensor * dst, int64_t n_expert) const;
 
+    // returns true if w has all n_expert experts stored contiguously in a frozen, non-borrowed bank on backend
+    // when dst != nullptr, binds dst->buffer and dst->data directly to the contiguous bank region
+    bool is_zero_copy_bank(ggml_backend_t backend, const ggml_tensor * w, int64_t n_expert, ggml_tensor * dst = nullptr) const;
+
     // run the device-to-device copies queued by copy_experts, after all host uploads of w
     void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
 

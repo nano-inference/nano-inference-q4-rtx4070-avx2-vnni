@@ -1126,6 +1126,7 @@ struct ggml_backend_sched_split {
     int n_inputs;
     int inputs_capacity;
     int hoist_input_id;
+    int hoist_target_split;
     // graph view of this split
     struct ggml_cgraph graph;
 };
@@ -1974,8 +1975,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     bool any_hoist = false;
     bool any_attn_hoist = false;
     std::vector<bool> hoist_is_attn(sched->n_splits, false);
+    std::vector<ggml_tensor *> zc_bound_dsts;
     for (int i = 0; i < sched->n_splits; i++) {
         sched->splits[i].hoist_input_id = -1;
+        sched->splits[i].hoist_target_split = -1;
     }
     if (sched->n_copies == 1 && sched->callback_prefetch != NULL) {
         for (int i = 0; i + 1 < sched->n_splits; i++) {
@@ -2004,9 +2007,89 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             }
             if (ok && found_k >= 0) {
                 next->hoist_input_id = found_k;
+                sp->hoist_target_split = i + 1;
                 hoist_is_attn[i + 1] = is_attn;
                 any_hoist = true;
                 any_attn_hoist |= is_attn;
+            }
+        }
+        // For any split whose immediate next hoist target is a 100%-resident zero-copy bank
+        // (and ne[1] >= 256), bind its input copy directly to the bank (0 bytes in gallocr)
+        // and walk forward up to max_la_k=2 non-zero-copy MUL_MAT_ID splits so H2D does not
+        // sit idle across consecutive zero-copy layers.
+        auto split_is_zc = [&](int sidx) -> bool {
+            if (sidx < 0 || sidx >= sched->n_splits) {
+                return false;
+            }
+            struct ggml_backend_sched_split * sx = &sched->splits[sidx];
+            if (sx->hoist_input_id < 0 || sx->i_start >= sx->i_end) {
+                return false;
+            }
+            const struct ggml_tensor * mm = graph->nodes[sx->i_start];
+            if (mm->op != GGML_OP_MUL_MAT_ID || mm->src[2] == NULL || mm->src[2]->ne[1] < 256) {
+                return false;
+            }
+            ggml_backend_t b = sched->backends[sx->backend_id];
+            struct ggml_tensor * src = sx->inputs[sx->hoist_input_id].tensor;
+            struct ggml_tensor * dst = ggml_backend_sched_split_input_copy(sched, sx, sx->hoist_input_id);
+            if (dst != NULL && dst->data == NULL && dst->buffer == NULL) {
+                const bool ok_zc = sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY, b, src, dst, NULL, sched->callback_prefetch_user_data);
+                if (ok_zc) {
+                    zc_bound_dsts.push_back(dst);
+                }
+                return ok_zc;
+            }
+            return sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY, b, src, NULL, NULL, sched->callback_prefetch_user_data);
+        };
+        std::vector<int> claimed(sched->n_splits, -1);
+        constexpr int max_la_k = 2;
+        for (int i = 0; i < sched->n_splits; i++) {
+            const int bid = sched->splits[i].backend_id;
+            if (i == 0 || (sched->splits[i].hoist_input_id >= 0 && split_is_zc(i))) {
+                int t = i + 1;
+                int last_zc = -1;
+                while (t < sched->n_splits && sched->splits[t].backend_id == bid) {
+                    if (sched->splits[t].hoist_input_id >= 0) {
+                        if (split_is_zc(t)) {
+                            last_zc = t;
+                            t++;
+                            continue;
+                        }
+                        if (last_zc >= 0 && claimed[t] < 0) {
+                            int k_la = 0;
+                            int src_s = i;
+                            int dst_t = t;
+                            while (k_la < max_la_k && src_s <= last_zc && dst_t < sched->n_splits &&
+                                    sched->splits[dst_t].backend_id == bid && sched->splits[dst_t].hoist_input_id >= 0 &&
+                                    !split_is_zc(dst_t) && claimed[dst_t] < 0) {
+                                if (k_la > 0) {
+                                    src_s++;
+                                    while (src_s <= last_zc && (sched->splits[src_s].hoist_input_id < 0 || !split_is_zc(src_s))) {
+                                        src_s++;
+                                    }
+                                    if (src_s > last_zc) {
+                                        break;
+                                    }
+                                }
+                                for (int k = src_s + 1; k < dst_t; k++) {
+                                    if (sched->splits[k].hoist_target_split >= 0 && sched->splits[k].hoist_target_split <= dst_t) {
+                                        sched->splits[k].hoist_target_split = -1;
+                                    }
+                                }
+                                sched->splits[src_s].hoist_target_split = dst_t;
+                                claimed[dst_t] = src_s;
+                                any_hoist = true;
+                                k_la++;
+                                dst_t++;
+                            }
+                        }
+                        break;
+                    }
+                    if (last_zc < 0 && t > i + 1) {
+                        break;
+                    }
+                    t++;
+                }
             }
         }
     }
@@ -2071,14 +2154,24 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             struct ggml_backend_sched_split * split = &sched->splits[i];
 
             for (int j = 0; j < split->n_inputs; j++) {
+                bool is_hoisted = false;
                 if (j == split->hoist_input_id) {
+                    for (int p = 0; p < i; p++) {
+                        if (sched->splits[p].hoist_target_split == i) {
+                            is_hoisted = true;
+                            break;
+                        }
+                    }
+                }
+                if (is_hoisted) {
                     continue;
                 }
                 emit_split_input(i, j);
             }
 
-            if (i + 1 < sched->n_splits && sched->splits[i + 1].hoist_input_id >= 0) {
-                emit_split_input(i + 1, sched->splits[i + 1].hoist_input_id);
+            if (split->hoist_target_split >= 0) {
+                const int t = split->hoist_target_split;
+                emit_split_input(t, sched->splits[t].hoist_input_id);
             }
 
             for (int j = split->i_start; j < split->i_end; j++) {
@@ -2159,8 +2252,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 
     if (any_hoist) {
         std::vector<int> saved_hoist(sched->n_splits, -1);
+        std::vector<int> saved_target(sched->n_splits, -1);
         for (int i = 0; i < sched->n_splits; i++) {
-            saved_hoist[i] = sched->splits[i].hoist_input_id;
+            saved_hoist[i]  = sched->splits[i].hoist_input_id;
+            saved_target[i] = sched->splits[i].hoist_target_split;
         }
 
         ggml_gallocr_t tmp = ggml_gallocr_new_n(sched->bufts, sched->n_backends);
@@ -2183,13 +2278,55 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             if (fits_cur_buf) {
                 keep_attn_hoist = true;
             } else {
+                // Retry with DEF-084 (attn hoist, no d>=2 lookahead) before dropping attn hoist
+                bool reverted_la = false;
                 for (int i = 0; i < sched->n_splits; i++) {
-                    if (hoist_is_attn[i]) {
-                        sched->splits[i].hoist_input_id = -1;
-                        saved_hoist[i] = -1;
+                    const int wanted = (i + 1 < sched->n_splits && saved_hoist[i + 1] >= 0 && sched->splits[i].backend_id == sched->splits[i + 1].backend_id) ? i + 1 : -1;
+                    if (sched->splits[i].hoist_target_split != wanted) {
+                        sched->splits[i].hoist_target_split = wanted;
+                        saved_target[i] = wanted;
+                        reverted_la = true;
                     }
                 }
-                build_graph_copy();
+                if (reverted_la) {
+                    for (ggml_tensor * zt : zc_bound_dsts) {
+                        zt->buffer = NULL;
+                        zt->data   = NULL;
+                    }
+                    zc_bound_dsts.clear();
+                    build_graph_copy();
+                    size_t sizes_attn_only[GGML_SCHED_MAX_BACKENDS] = {};
+                    ggml_gallocr_reserve_n_size(tmp, graph_copy, sched->node_backend_ids, sched->leaf_backend_ids, sizes_attn_only);
+                    bool fits2 = true;
+                    for (int i = 0; i < sched->n_splits; i++) {
+                        if (saved_hoist[i] >= 0 && hoist_is_attn[i]) {
+                            const int bid = sched->splits[i].backend_id;
+                            if (sizes_attn_only[bid] > ggml_gallocr_get_buffer_size(sched->galloc, bid)) {
+                                fits2 = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (fits2) {
+                        keep_attn_hoist = true;
+                    }
+                }
+                if (!keep_attn_hoist) {
+                    for (int i = 0; i < sched->n_splits; i++) {
+                        if (hoist_is_attn[i]) {
+                            sched->splits[i].hoist_input_id = -1;
+                            saved_hoist[i] = -1;
+                        }
+                    }
+                    for (int i = 0; i < sched->n_splits; i++) {
+                        const int t = sched->splits[i].hoist_target_split;
+                        if (t >= 0 && saved_hoist[t] < 0) {
+                            sched->splits[i].hoist_target_split = -1;
+                            saved_target[i] = -1;
+                        }
+                    }
+                    build_graph_copy();
+                }
             }
         }
 
@@ -2199,6 +2336,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 
             for (int i = 0; i < sched->n_splits; i++) {
                 sched->splits[i].hoist_input_id = -1;
+                sched->splits[i].hoist_target_split = -1;
             }
 
             build_graph_copy();
@@ -2213,6 +2351,12 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                 if (saved_hoist[i] >= 0 && sizes_hoisted[bid] <= limit) {
                     sched->splits[i].hoist_input_id = saved_hoist[i];
                     kept_any = true;
+                }
+            }
+            for (int i = 0; i < sched->n_splits; i++) {
+                const int t = saved_target[i];
+                if (t >= 0 && sched->splits[t].hoist_input_id >= 0) {
+                    sched->splits[i].hoist_target_split = t;
                 }
             }
             if (kept_any) {
@@ -2450,8 +2594,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     struct ggml_backend_sched_split * splits = sched->splits;
 
     int prev_backend_id = -1;
-    int prefetched_split = -1;
-    int prefetched_input_id = -1;
+    std::vector<std::pair<int, int>> prefetched_queue;
 
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
@@ -2487,27 +2630,29 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
             struct ggml_tensor * input = split->inputs[input_id].tensor;
             if (ggml_backend_sched_is_host_weight(input) && ggml_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
-                if (split_id == prefetched_split && input_id == prefetched_input_id) {
+                if (!prefetched_queue.empty() && split_id == prefetched_queue.front().first && input_id == prefetched_queue.front().second) {
                     struct ggml_tensor * input_cpy = ggml_backend_sched_split_input_copy(sched, split, input_id);
                     sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_FINISH, split_backend, input, input_cpy, &split->graph, sched->callback_prefetch_user_data);
-                    prefetched_split = -1;
-                    prefetched_input_id = -1;
+                    prefetched_queue.erase(prefetched_queue.begin());
                     continue;
                 }
                 ggml_backend_sched_copy_input(sched, split, input_id);
             }
         }
 
+        const int target_split = split->hoist_target_split;
         const bool try_prefetch = !sched->callback_eval && sched->callback_prefetch != NULL &&
-                                  prefetched_split < 0 &&
-                                  split_id + 1 < sched->n_splits && splits[split_id + 1].hoist_input_id >= 0;
+                                  prefetched_queue.size() < 4 &&
+                                  target_split >= 0 && target_split < sched->n_splits &&
+                                  splits[target_split].hoist_input_id >= 0 &&
+                                  (prefetched_queue.empty() || target_split > prefetched_queue.back().first);
         bool prefetch_marked = false;
         struct ggml_backend_sched_split * next_split = NULL;
         int next_input_id = -1;
         struct ggml_tensor * next_src = NULL;
         struct ggml_tensor * next_dst = NULL;
         if (try_prefetch) {
-            next_split = &splits[split_id + 1];
+            next_split = &splits[target_split];
             next_input_id = next_split->hoist_input_id;
             next_src = next_split->inputs[next_input_id].tensor;
             next_dst = ggml_backend_sched_split_input_copy(sched, next_split, next_input_id);
@@ -2527,8 +2672,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
             if (try_prefetch && prefetch_marked) {
                 if (sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_START, split_backend, next_src, next_dst, &next_split->graph, sched->callback_prefetch_user_data)) {
-                    prefetched_split = split_id + 1;
-                    prefetched_input_id = next_input_id;
+                    prefetched_queue.push_back({ target_split, next_input_id });
                 }
             }
         } else {

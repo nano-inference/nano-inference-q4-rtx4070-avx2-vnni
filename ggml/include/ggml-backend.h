@@ -298,11 +298,12 @@ extern "C" {
     typedef bool (*ggml_backend_sched_copy_callback)(ggml_backend_t backend, const struct ggml_tensor * src, struct ggml_tensor * dst, struct ggml_cgraph * graph, void * user_data);
 
     enum ggml_backend_sched_prefetch_phase {
-        GGML_BACKEND_SCHED_PREFETCH_MARK    = 0,
-        GGML_BACKEND_SCHED_PREFETCH_START   = 1,
-        GGML_BACKEND_SCHED_PREFETCH_FINISH  = 2,
-        GGML_BACKEND_SCHED_PREFETCH_ABORT   = 3,
-        GGML_BACKEND_SCHED_PREFETCH_RELEASE = 4,
+        GGML_BACKEND_SCHED_PREFETCH_MARK         = 0,
+        GGML_BACKEND_SCHED_PREFETCH_START        = 1,
+        GGML_BACKEND_SCHED_PREFETCH_FINISH       = 2,
+        GGML_BACKEND_SCHED_PREFETCH_ABORT        = 3,
+        GGML_BACKEND_SCHED_PREFETCH_RELEASE      = 4,
+        GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY = 5,
     };
 
     typedef bool (*ggml_backend_sched_prefetch_callback)(

@@ -394,11 +394,15 @@ private:
         std::vector<bool>      used;
         std::vector<int32_t>   selected; // ids without gaps
         std::vector<h2d_range> h2d_ranges;
-        bool                   prefetched_all_experts = false;
-        bool                   prefetched_d2d         = false;
-        bool                   prefetched_h2d         = false;
-        void *                 prefetched_bank_ptr    = nullptr;
-        ggml_backend_t         prefetched_backend     = nullptr;
+        struct prefetched_entry {
+            ggml_tensor *  dst         = nullptr;
+            bool           all_experts = false;
+            bool           d2d         = false;
+            bool           h2d         = false;
+            void *         bank_ptr    = nullptr;
+            ggml_backend_t backend     = nullptr;
+        };
+        std::vector<prefetched_entry> prefetched_queue;
         std::vector<std::pair<ggml_tensor *, void *>> aliased_ptrs;
 
         void reset() {
@@ -406,11 +410,7 @@ private:
             ids_data.clear();
             used.clear();
             h2d_ranges.clear();
-            prefetched_all_experts = false;
-            prefetched_d2d         = false;
-            prefetched_h2d         = false;
-            prefetched_bank_ptr    = nullptr;
-            prefetched_backend     = nullptr;
+            prefetched_queue.clear();
             for (auto it = aliased_ptrs.rbegin(); it != aliased_ptrs.rend(); ++it) {
                 it->first->data = it->second;
             }

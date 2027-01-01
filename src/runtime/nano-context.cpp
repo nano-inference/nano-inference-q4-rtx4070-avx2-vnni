@@ -3446,23 +3446,34 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
         return true;
     }
 
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_IS_ZERO_COPY) {
+        if (!lctx->moe_cache || src == nullptr) {
+            return false;
+        }
+        return lctx->moe_cache->is_zero_copy_bank(backend, src, src->ne[2], dst);
+    }
+
     if (phase == GGML_BACKEND_SCHED_PREFETCH_MARK) {
         return lctx->moe_cache && lctx->moe_cache->prefetch_mark(backend);
     }
 
     if (phase == GGML_BACKEND_SCHED_PREFETCH_ABORT) {
         if (lctx->moe_cache) {
+            for (const auto & e : st.prefetched_queue) {
+                if (e.h2d) {
+                    lctx->moe_cache->h2d_join(e.backend);
+                }
+                if (e.d2d) {
+                    lctx->moe_cache->flush_copies_end(e.backend, nullptr, nullptr, true);
+                }
+            }
             lctx->moe_cache->join_all_async();
         }
         for (auto it = st.aliased_ptrs.rbegin(); it != st.aliased_ptrs.rend(); ++it) {
             it->first->data = it->second;
         }
         st.aliased_ptrs.clear();
-        st.prefetched_all_experts = false;
-        st.prefetched_d2d         = false;
-        st.prefetched_h2d         = false;
-        st.prefetched_bank_ptr    = nullptr;
-        st.prefetched_backend     = nullptr;
+        st.prefetched_queue.clear();
         return true;
     }
 
@@ -3490,11 +3501,7 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
 
         if (ids->ne[1] >= 256 && !split_aliases_dst_view(graph, dst)) {
             if (void * bank_ptr = lctx->moe_cache->contiguous_bank_ptr(backend, src, dst, n_expert)) {
-                st.prefetched_all_experts = all_experts;
-                st.prefetched_d2d         = false;
-                st.prefetched_h2d         = false;
-                st.prefetched_bank_ptr    = bank_ptr;
-                st.prefetched_backend     = backend;
+                st.prefetched_queue.push_back({ dst, all_experts, false, false, bank_ptr, backend });
                 return true;
             }
         }
@@ -3559,20 +3566,22 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
             h2d_async = true;
         }
 
-        st.prefetched_all_experts = all_experts;
-        st.prefetched_d2d         = d2d_async;
-        st.prefetched_h2d         = h2d_async;
-        st.prefetched_backend     = backend;
+        st.prefetched_queue.push_back({ dst, all_experts, d2d_async, h2d_async, nullptr, backend });
         return true;
     }
 
     if (phase == GGML_BACKEND_SCHED_PREFETCH_FINISH) {
+        GGML_ASSERT(!st.prefetched_queue.empty());
+        const auto entry = st.prefetched_queue.front();
+        st.prefetched_queue.erase(st.prefetched_queue.begin());
+        GGML_ASSERT(entry.dst == dst);
+
         const ggml_tensor * node = ggml_graph_node(graph, 0);
         const ggml_tensor * ids  = node->src[2];
         const int64_t n_expert   = src->ne[2];
-        const bool all_experts   = st.prefetched_all_experts;
-        const bool d2d_async     = st.prefetched_d2d;
-        const bool h2d_async     = st.prefetched_h2d;
+        const bool all_experts   = entry.all_experts && ids != st.ids;
+        const bool d2d_async     = entry.d2d;
+        const bool h2d_async     = entry.h2d;
 
         if (all_experts) {
             st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
@@ -3596,15 +3605,10 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
             st.ids = ids;
         }
 
-        if (st.prefetched_bank_ptr != nullptr) {
+        if (entry.bank_ptr != nullptr) {
             st.aliased_ptrs.push_back({ dst, dst->data });
-            dst->data = st.prefetched_bank_ptr;
+            dst->data = entry.bank_ptr;
             lctx->sched_dirty = true;
-            st.prefetched_all_experts = false;
-            st.prefetched_d2d         = false;
-            st.prefetched_h2d         = false;
-            st.prefetched_bank_ptr    = nullptr;
-            st.prefetched_backend     = nullptr;
             return true;
         }
 
@@ -3614,12 +3618,6 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
         if (d2d_async) {
             lctx->moe_cache->flush_copies_end(backend, src, dst, true);
         }
-
-        st.prefetched_all_experts = false;
-        st.prefetched_d2d         = false;
-        st.prefetched_h2d         = false;
-        st.prefetched_bank_ptr    = nullptr;
-        st.prefetched_backend     = nullptr;
 
         if (lctx->moe_cache) {
             lctx->moe_cache->store_learned(backend, src, dst, split_aliases_dst(graph, dst));
