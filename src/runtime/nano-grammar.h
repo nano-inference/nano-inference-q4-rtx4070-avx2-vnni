@@ -133,6 +133,12 @@ struct nano_grammar_trigger_pattern {
     size_t find(const std::string & input) const;
 };
 
+struct nano_grammar_decoded_vocab {
+    std::vector<uint32_t>          code_points; // concatenated null-terminated UTF-8 codepoint sequences per token id
+    std::vector<uint32_t>          offsets;     // start offset into code_points per token id (UINT32_MAX if empty/eog/nul)
+    std::vector<nano_partial_utf8> partials;    // trailing partial_utf8 state per token id
+};
+
 struct nano_grammar {
     // maintain a list of nano_tokens and their positions in the trigger_buffer
     using token_pos = std::pair<nano_token, std::pair<size_t, size_t>>;
@@ -160,6 +166,9 @@ struct nano_grammar {
 
     // token ids named by token rules, as sorted inclusive ranges. char rules never match these tokens.
     std::vector<std::pair<uint32_t, uint32_t>> opaque_tokens;
+
+    // lazily populated flat UTF-8 decode cache for partial_utf8.n_remain == 0 full-vocab masking (shared across clones).
+    mutable std::shared_ptr<const nano_grammar_decoded_vocab> decoded_vocab_cache;
 };
 
 //

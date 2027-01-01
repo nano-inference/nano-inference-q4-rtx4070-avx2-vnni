@@ -911,6 +911,9 @@ static std::vector<std::pair<uint32_t, uint32_t>> nano_grammar_opaque_tokens(con
 }
 
 bool nano_grammar_is_opaque(const nano_grammar & grammar, nano_token token) {
+    if (grammar.opaque_tokens.empty()) {
+        return false;
+    }
     const auto id = static_cast<uint32_t>(token);
     auto it = std::upper_bound(grammar.opaque_tokens.begin(), grammar.opaque_tokens.end(), std::make_pair(id, UINT32_MAX));
     return it != grammar.opaque_tokens.begin() && std::prev(it)->second >= id;
@@ -1489,6 +1492,7 @@ struct nano_grammar * nano_grammar_init_impl(
         /* .trigger_tokens = */           {},
         /* .trigger_patterns = */         {},
         /* .opaque_tokens = */            std::move(opaque_tokens),
+        /* .decoded_vocab_cache = */      nullptr,
     };
 }
 
@@ -1607,6 +1611,7 @@ struct nano_grammar * nano_grammar_init_impl(
         std::move(vec_trigger_tokens),
         std::move(vec_trigger_patterns),
         std::move(opaque_tokens),
+        /* .decoded_vocab_cache = */      nullptr,
     };
 }
 
@@ -1620,6 +1625,31 @@ void nano_grammar_free_impl(struct nano_grammar * grammar) {
 
 struct nano_grammar * nano_grammar_clone_impl(const struct nano_grammar & grammar) {
     return new nano_grammar(grammar);
+}
+
+static std::shared_ptr<const nano_grammar_decoded_vocab> nano_grammar_build_decoded_vocab(const nano_vocab * vocab) {
+    const uint32_t n_vocab = vocab->n_tokens();
+    auto cache = std::make_shared<nano_grammar_decoded_vocab>();
+    cache->offsets.assign(n_vocab, UINT32_MAX);
+    cache->partials.assign(n_vocab, nano_partial_utf8{ 0, 0 });
+    cache->code_points.reserve((size_t) n_vocab * 6);
+
+    for (uint32_t id = 0; id < n_vocab; ++id) {
+        const auto tok = static_cast<nano_token>(id);
+        if (vocab->is_eog(tok)) {
+            continue;
+        }
+        const std::string & piece = vocab->token_to_piece(tok);
+        if (piece.empty() || piece[0] == 0) {
+            continue;
+        }
+        const auto decoded = nano_grammar_decode_utf8(piece, nano_partial_utf8{ 0, 0 });
+        cache->offsets[id] = static_cast<uint32_t>(cache->code_points.size());
+        cache->code_points.insert(cache->code_points.end(), decoded.first.begin(), decoded.first.end());
+        cache->partials[id] = decoded.second;
+    }
+    cache->code_points.shrink_to_fit();
+    return cache;
 }
 
 void nano_grammar_apply_impl(const struct nano_grammar & grammar, nano_token_data_array * cur_p) {
@@ -1637,26 +1667,55 @@ void nano_grammar_apply_impl(const struct nano_grammar & grammar, nano_token_dat
         }
     }
 
-    std::vector<std::pair<std::vector<uint32_t>, nano_partial_utf8>> candidates_decoded;
-    candidates_decoded.reserve(cur_p->size);
-
     nano_grammar_candidates candidates_grammar;
     candidates_grammar.reserve(cur_p->size);
+    const bool has_opaque = !grammar.opaque_tokens.empty();
 
-    for (size_t i = 0; i < cur_p->size; ++i) {
-        const nano_token id      = cur_p->data[i].id;
-        const std::string & piece = grammar.vocab->token_to_piece(id);
+    if (grammar.partial_utf8.n_remain == 0 && cur_p->size > 16) {
+        if (!grammar.decoded_vocab_cache) {
+            grammar.decoded_vocab_cache = nano_grammar_build_decoded_vocab(grammar.vocab);
+        }
+        const auto & cache = *grammar.decoded_vocab_cache;
+        const size_t n_cached = cache.offsets.size();
+        const uint32_t * cp_base = cache.code_points.data();
 
-        if (grammar.vocab->is_eog(id)) {
-            if (!allow_eog) {
+        for (size_t i = 0; i < cur_p->size; ++i) {
+            const nano_token id = cur_p->data[i].id;
+            if (grammar.vocab->is_eog(id)) {
+                if (!allow_eog) {
+                    cur_p->data[i].logit = -INFINITY;
+                }
+            } else if (id >= 0 && (size_t) id < n_cached) {
+                const uint32_t off = cache.offsets[id];
+                if (off == UINT32_MAX) {
+                    cur_p->data[i].logit = -INFINITY;
+                } else {
+                    candidates_grammar.push_back({ i, cp_base + off, cache.partials[id], id,
+                                                   has_opaque && nano_grammar_is_opaque(grammar, id) });
+                }
+            } else {
                 cur_p->data[i].logit = -INFINITY;
             }
-        } else if (piece.empty() || piece[0] == 0) {
-            cur_p->data[i].logit = -INFINITY;
-        } else {
-            candidates_decoded.push_back(nano_grammar_decode_utf8(piece, grammar.partial_utf8));
-            candidates_grammar.push_back({ i, candidates_decoded.back().first.data(), candidates_decoded.back().second, id,
-                                           nano_grammar_is_opaque(grammar, id) });
+        }
+    } else {
+        std::vector<std::pair<std::vector<uint32_t>, nano_partial_utf8>> candidates_decoded;
+        candidates_decoded.reserve(cur_p->size);
+
+        for (size_t i = 0; i < cur_p->size; ++i) {
+            const nano_token id      = cur_p->data[i].id;
+            const std::string & piece = grammar.vocab->token_to_piece(id);
+
+            if (grammar.vocab->is_eog(id)) {
+                if (!allow_eog) {
+                    cur_p->data[i].logit = -INFINITY;
+                }
+            } else if (piece.empty() || piece[0] == 0) {
+                cur_p->data[i].logit = -INFINITY;
+            } else {
+                candidates_decoded.push_back(nano_grammar_decode_utf8(piece, grammar.partial_utf8));
+                candidates_grammar.push_back({ i, candidates_decoded.back().first.data(), candidates_decoded.back().second, id,
+                                               has_opaque && nano_grammar_is_opaque(grammar, id) });
+            }
         }
     }
 
