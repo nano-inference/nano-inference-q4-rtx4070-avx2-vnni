@@ -175,6 +175,55 @@ int64_t nano_moe_cache::impl::copy_experts(ggml_backend_t backend, const ggml_te
     return n;
 }
 
+void * nano_moe_cache::impl::contiguous_bank_ptr(ggml_backend_t backend, const ggml_tensor * w, const ggml_tensor * dst, int64_t n_expert) const {
+    if (n_expert <= 0 || w == nullptr || dst == nullptr || dst->data == nullptr || dst->view_src != nullptr) {
+        return nullptr;
+    }
+    const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+    if (it_dev == devices.end()) {
+        return nullptr;
+    }
+    const binding * pb = find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+    if (pb == nullptr) {
+        return nullptr;
+    }
+    const binding & b = *pb;
+    const group & g = groups[layers[b.il].ig];
+    if (is_borrowed(layers[b.il].ig) || g.dev.dev_newer || g.lru.n_filled < g.lru.n_slots) {
+        return nullptr;
+    }
+    const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
+    if (learned.il == pil && !learned.filling.empty()) {
+        return nullptr;
+    }
+    const ggml_tensor * bank = g.banks[b.ip];
+    if (bank == nullptr || bank->data == nullptr || bank->view_src != nullptr || bank->buffer == nullptr || dst->buffer == nullptr) {
+        return nullptr;
+    }
+    if (bank->type != dst->type || bank->ne[0] != dst->ne[0] || bank->ne[1] != dst->ne[1] ||
+            bank->nb[0] != dst->nb[0] || bank->nb[1] != dst->nb[1] || bank->nb[2] != dst->nb[2]) {
+        return nullptr;
+    }
+    if (ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bank->buffer)) !=
+            ggml_backend_buft_get_device(ggml_backend_buffer_get_type(dst->buffer))) {
+        return nullptr;
+    }
+    const int32_t * slots = g.lru.slot_map[pil];
+    if (slots == nullptr) {
+        return nullptr;
+    }
+    const int32_t s0 = slots[0];
+    if (s0 < 0 || s0 >= g.n_slots || (int64_t) s0 + n_expert > g.n_slots) {
+        return nullptr;
+    }
+    for (int64_t e = 1; e < n_expert; ++e) {
+        if (slots[e] != s0 + (int32_t) e) {
+            return nullptr;
+        }
+    }
+    return static_cast<uint8_t *>(bank->data) + (size_t) s0 * bank->nb[2];
+}
+
 void nano_moe_cache::impl::flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
     if (queued_copies.empty()) {
         return;

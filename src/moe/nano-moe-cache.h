@@ -104,6 +104,9 @@ public:
     // returns the number of experts queued, 0 if expert e is not in the cache
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
 
+    // returns a contiguous device bank pointer covering experts [0, n_expert) when frozen and layout-compatible with dst, else nullptr
+    void * contiguous_bank_ptr(ggml_backend_t backend, const ggml_tensor * w, const ggml_tensor * dst, int64_t n_expert) const;
+
     // run the device-to-device copies queued by copy_experts, after all host uploads of w
     void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
 

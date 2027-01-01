@@ -397,7 +397,9 @@ private:
         bool                   prefetched_all_experts = false;
         bool                   prefetched_d2d         = false;
         bool                   prefetched_h2d         = false;
+        void *                 prefetched_bank_ptr    = nullptr;
         ggml_backend_t         prefetched_backend     = nullptr;
+        std::vector<std::pair<ggml_tensor *, void *>> aliased_ptrs;
 
         void reset() {
             ids = nullptr;
@@ -407,7 +409,12 @@ private:
             prefetched_all_experts = false;
             prefetched_d2d         = false;
             prefetched_h2d         = false;
+            prefetched_bank_ptr    = nullptr;
             prefetched_backend     = nullptr;
+            for (auto it = aliased_ptrs.rbegin(); it != aliased_ptrs.rend(); ++it) {
+                it->first->data = it->second;
+            }
+            aliased_ptrs.clear();
         }
     };
 

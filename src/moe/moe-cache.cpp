@@ -772,6 +772,10 @@ int64_t nano_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor *
     return pimpl->copy_experts(backend, w, dst, e, last);
 }
 
+void * nano_moe_cache::contiguous_bank_ptr(ggml_backend_t backend, const ggml_tensor * w, const ggml_tensor * dst, int64_t n_expert) const {
+    return pimpl->contiguous_bank_ptr(backend, w, dst, n_expert);
+}
+
 void nano_moe_cache::flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
     pimpl->flush_copies(backend, w, dst);
 }

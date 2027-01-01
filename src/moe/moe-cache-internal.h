@@ -454,6 +454,7 @@ struct nano_moe_cache::impl {
     void drop_learned();
     size_t copy_slots(ggml_backend_t backend, ggml_tensor * src, int64_t i_src, ggml_tensor * dst, int64_t i_dst, int64_t n);
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
+    void * contiguous_bank_ptr(ggml_backend_t backend, const ggml_tensor * w, const ggml_tensor * dst, int64_t n_expert) const;
     void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
     bool flush_copies_begin(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool use_prefetch_mark = false);
     void flush_copies_end(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, bool async_started);

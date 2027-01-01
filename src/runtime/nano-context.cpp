@@ -3421,9 +3421,30 @@ static bool split_aliases_dst(ggml_cgraph * graph, const ggml_tensor * dst) {
     return false;
 }
 
+static bool split_aliases_dst_view(ggml_cgraph * graph, const ggml_tensor * dst) {
+    if (graph == nullptr || dst == nullptr || dst->data == nullptr || dst->view_src != nullptr) {
+        return true;
+    }
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const ggml_tensor * node = ggml_graph_node(graph, i);
+        if (node == dst || node->view_src == dst) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase phase, ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
     auto * lctx = static_cast<nano_context *>(user_data);
     auto & st = lctx->copy_experts;
+
+    if (phase == GGML_BACKEND_SCHED_PREFETCH_RELEASE) {
+        for (auto it = st.aliased_ptrs.rbegin(); it != st.aliased_ptrs.rend(); ++it) {
+            it->first->data = it->second;
+        }
+        st.aliased_ptrs.clear();
+        return true;
+    }
 
     if (phase == GGML_BACKEND_SCHED_PREFETCH_MARK) {
         return lctx->moe_cache && lctx->moe_cache->prefetch_mark(backend);
@@ -3433,9 +3454,14 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
         if (lctx->moe_cache) {
             lctx->moe_cache->join_all_async();
         }
+        for (auto it = st.aliased_ptrs.rbegin(); it != st.aliased_ptrs.rend(); ++it) {
+            it->first->data = it->second;
+        }
+        st.aliased_ptrs.clear();
         st.prefetched_all_experts = false;
         st.prefetched_d2d         = false;
         st.prefetched_h2d         = false;
+        st.prefetched_bank_ptr    = nullptr;
         st.prefetched_backend     = nullptr;
         return true;
     }
@@ -3460,6 +3486,17 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
         const bool all_experts = (!same_ids && ids->ne[1] >= 256);
         if (!same_ids && !all_experts) {
             return false;
+        }
+
+        if (ids->ne[1] >= 256 && !split_aliases_dst_view(graph, dst)) {
+            if (void * bank_ptr = lctx->moe_cache->contiguous_bank_ptr(backend, src, dst, n_expert)) {
+                st.prefetched_all_experts = all_experts;
+                st.prefetched_d2d         = false;
+                st.prefetched_h2d         = false;
+                st.prefetched_bank_ptr    = bank_ptr;
+                st.prefetched_backend     = backend;
+                return true;
+            }
         }
 
         // Wait for any prior async store_learned on the previous layer/tensor before reading bank or mutating slot state
@@ -3559,6 +3596,18 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
             st.ids = ids;
         }
 
+        if (st.prefetched_bank_ptr != nullptr) {
+            st.aliased_ptrs.push_back({ dst, dst->data });
+            dst->data = st.prefetched_bank_ptr;
+            lctx->sched_dirty = true;
+            st.prefetched_all_experts = false;
+            st.prefetched_d2d         = false;
+            st.prefetched_h2d         = false;
+            st.prefetched_bank_ptr    = nullptr;
+            st.prefetched_backend     = nullptr;
+            return true;
+        }
+
         if (h2d_async) {
             lctx->moe_cache->h2d_join(backend);
         }
@@ -3569,6 +3618,7 @@ bool nano_context::sched_prefetch_experts(enum ggml_backend_sched_prefetch_phase
         st.prefetched_all_experts = false;
         st.prefetched_d2d         = false;
         st.prefetched_h2d         = false;
+        st.prefetched_bank_ptr    = nullptr;
         st.prefetched_backend     = nullptr;
 
         if (lctx->moe_cache) {
@@ -3633,6 +3683,15 @@ bool nano_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor 
         }
 
         st.ids = ids;
+    }
+
+    if (lctx->moe_cache && ids->ne[1] >= 256 && !split_aliases_dst_view(graph, dst)) {
+        if (void * bank_ptr = lctx->moe_cache->contiguous_bank_ptr(backend, src, dst, n_expert)) {
+            st.aliased_ptrs.push_back({ dst, dst->data });
+            dst->data = bank_ptr;
+            lctx->sched_dirty = true;
+            return true;
+        }
     }
 
     // group consecutive experts and classify cached (D2D) vs uncached (H2D) ranges

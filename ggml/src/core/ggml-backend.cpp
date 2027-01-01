@@ -2480,6 +2480,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
 
         if (!sched->callback_eval) {
             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+            if (sched->callback_prefetch != NULL) {
+                sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_RELEASE, split_backend, NULL, NULL, &split->graph, sched->callback_prefetch_user_data);
+            }
             if (ec != GGML_STATUS_SUCCESS) {
                 if (sched->callback_prefetch != NULL) {
                     sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_ABORT, split_backend, NULL, NULL, NULL, sched->callback_prefetch_user_data);
@@ -2511,6 +2514,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 struct ggml_cgraph gv = ggml_graph_view(&split->graph, j0, j1 + 1);
 
                 enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &gv);
+                if (sched->callback_prefetch != NULL) {
+                    sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_RELEASE, split_backend, NULL, NULL, &gv, sched->callback_prefetch_user_data);
+                }
                 if (ec != GGML_STATUS_SUCCESS) {
                     if (sched->callback_prefetch != NULL) {
                         sched->callback_prefetch(GGML_BACKEND_SCHED_PREFETCH_ABORT, split_backend, NULL, NULL, NULL, sched->callback_prefetch_user_data);
