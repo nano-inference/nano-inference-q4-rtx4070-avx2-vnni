@@ -291,13 +291,13 @@ static inline void moe_fast_dot_q5_K_q8_K_n(
         )
 
     if constexpr (NT == 1) {
-        if constexpr (SelfPf) { MOE_Q5_RUN_NT1("prefetcht0 352(%[x])\n\t"); } else { MOE_Q5_RUN_NT1(""); }
+        if constexpr (SelfPf) { MOE_Q5_RUN_NT1("prefetcht1 704(%[x])\n\tprefetcht1 768(%[x])\n\tprefetcht1 832(%[x])\n\t"); } else { MOE_Q5_RUN_NT1(""); }
     } else if constexpr (NT == 2) {
-        if constexpr (SelfPf) { MOE_Q5_RUN_NT2("prefetcht0 352(%[x])\n\t"); } else { MOE_Q5_RUN_NT2(""); }
+        if constexpr (SelfPf) { MOE_Q5_RUN_NT2("prefetcht1 704(%[x])\n\tprefetcht1 768(%[x])\n\tprefetcht1 832(%[x])\n\t"); } else { MOE_Q5_RUN_NT2(""); }
     } else if constexpr (NT == 3) {
-        if constexpr (SelfPf) { MOE_Q5_RUN_NT3("prefetcht0 352(%[x])\n\t"); } else { MOE_Q5_RUN_NT3(""); }
+        if constexpr (SelfPf) { MOE_Q5_RUN_NT3("prefetcht1 704(%[x])\n\tprefetcht1 768(%[x])\n\tprefetcht1 832(%[x])\n\t"); } else { MOE_Q5_RUN_NT3(""); }
     } else {
-        if constexpr (SelfPf) { MOE_Q5_RUN_NT4("prefetcht0 352(%[x])\n\t"); } else { MOE_Q5_RUN_NT4(""); }
+        if constexpr (SelfPf) { MOE_Q5_RUN_NT4("prefetcht1 704(%[x])\n\tprefetcht1 768(%[x])\n\tprefetcht1 832(%[x])\n\t"); } else { MOE_Q5_RUN_NT4(""); }
     }
 
     #undef MOE_Q5_UNPACK_AND_T0
