@@ -80,9 +80,9 @@ static constexpr __host__ __device__ int mmq_few_sram_stride(const ggml_type typ
 }
 
 static constexpr __host__ __device__ int mmq_few_nbytes_shared(
-        const ggml_type type, const int ncg, const int nmt, const bool has_fusion = false, const bool has_ids = false) {
+        const ggml_type type, const int ncg, const int nmt, const bool has_fusion = false, const bool has_ids = false, const int nwarps = MMQ_FEW_NWARPS) {
     const int nmatrices = has_fusion ? 2 : 1;
-    return MMQ_FEW_NWARPS*mmq_few_nstages(type, ncg, nmt, has_fusion, has_ids)*nmatrices*nmt*MMQ_FEW_NROWS*
+    return nwarps*mmq_few_nstages(type, ncg, nmt, has_fusion, has_ids)*nmatrices*nmt*MMQ_FEW_NROWS*
            mmq_few_sram_stride(type, mmq_few_nunits_stage(type, ncg, nmt, has_fusion, has_ids));
 }
 
@@ -426,15 +426,15 @@ static __device__ __forceinline__ void mmq_few_write_back(
 
 // has_ids: MUL_MAT_ID, blockIdx.y is a pair of quantize_mmq_few_id_q8_1, its expert is the src0 channel and dst dims 1 and 2 are slot and token.
 // has_fusion: fused gate/up/GLU; each ring stage stages 1 unit of x (up) and 1 unit of gate so src1 fragments are reused 2x.
-template <ggml_type type, int ncg, int nmt, bool has_ids, bool has_fusion = false>
-__launch_bounds__(MMQ_FEW_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
+template <ggml_type type, int ncg, int nmt, bool has_ids, bool has_fusion = false, int nwarps_t = MMQ_FEW_NWARPS>
+__launch_bounds__(nwarps_t*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_q_few(
         const char * x, const int4 * y_ptr, void * dst,
         const int nunits, const int nrows_x, const int ncols_dst, const int64_t stride_row_x, const int stride_col_dst,
         const int channel_ratio, const int64_t stride_channel_x, const int stride_channel_dst,
         const int sample_ratio, const int64_t stride_sample_x, const int stride_sample_dst, const int * pairs,
         const ggml_type type_dst, const char * gate, const ggml_glu_op glu_op, const float glu_limit) {
-    constexpr int nwarps    = MMQ_FEW_NWARPS;
+    constexpr int nwarps    = nwarps_t;
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     static_assert(warp_size == WARP_SIZE, "unsupported warp size");
     static_assert(!has_ids || (ncg == 1 && nmt == 1), "unsupported MUL_MAT_ID config");
@@ -458,7 +458,7 @@ static __global__ void mul_mat_q_few(
     extern __shared__ char data_mmq_few[];
     char * ring = data_mmq_few + threadIdx.y*nstages*nbytes_stage;
 
-    const bool ksplit   = mmq_few_ksplit(has_ids, nunits);
+    const bool ksplit   = nwarps_t > 1 && mmq_few_ksplit(has_ids, nunits);
     const int  row0_blk = blockIdx.x*(ksplit ? nrows : nwarps*nrows);
     const int  row0     = ksplit ? row0_blk : row0_blk + threadIdx.y*nrows;
     const int  iu_begin = ksplit ? nunits_stage*threadIdx.y : 0;
@@ -656,7 +656,7 @@ static __global__ void mul_mat_q_few(
 }
 
 // MUL_MAT_ID: grid y is the pairs, the kernel takes the expert from the pair and does not use the channel and sample ratios.
-template <ggml_type type, int ncg, int nmt, bool has_ids = false, bool has_fusion = false>
+template <ggml_type type, int ncg, int nmt, bool has_ids = false, bool has_fusion = false, int nwarps_t = MMQ_FEW_NWARPS>
 static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
         const int4 * src1_q, cudaStream_t stream,
         const int * pairs = nullptr, const int npairs_max = 0,
@@ -667,15 +667,15 @@ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * s
     GGML_ASSERT(nunits % mmq_few_nunits_stage(type, ncg, nmt, has_fusion, has_ids) == 0);
 
     const int warp_size     = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
-    const int nbytes_shared = mmq_few_nbytes_shared(type, ncg, nmt, has_fusion, has_ids);
-    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, has_ids, has_fusion>), nbytes_shared);
+    const int nbytes_shared = mmq_few_nbytes_shared(type, ncg, nmt, has_fusion, has_ids, nwarps_t);
+    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, has_ids, has_fusion, nwarps_t>), nbytes_shared);
 
-    const int  nrows_blk = (mmq_few_ksplit(has_ids, nunits) ? 1 : MMQ_FEW_NWARPS)*nmt*MMQ_FEW_NROWS;
+    const int  nrows_blk = (nwarps_t > 1 && mmq_few_ksplit(has_ids, nunits) ? 1 : nwarps_t)*nmt*MMQ_FEW_NROWS;
     const dim3 block_nums((ne01 + nrows_blk - 1) / nrows_blk, has_ids ? npairs_max : ne12, ne13);
-    const dim3 block_dims(warp_size, MMQ_FEW_NWARPS, 1);
+    const dim3 block_dims(warp_size, nwarps_t, 1);
     const ggml_cuda_kernel_launch_params params(block_nums, block_dims, nbytes_shared, stream);
     const size_t ts_dst = ggml_type_size(dst->type);
-    ggml_cuda_kernel_launch(mul_mat_q_few<type, ncg, nmt, has_ids, has_fusion>, params,
+    ggml_cuda_kernel_launch(mul_mat_q_few<type, ncg, nmt, has_ids, has_fusion, nwarps_t>, params,
         (const char *) src0->data, src1_q, dst->data,
         nunits, (int) ne01, (int) ne1, (int64_t) nb01, (int) (nb1/ts_dst),
         (int) (ne12/ne02), (int64_t) nb02, (int) (nb2/ts_dst),
@@ -711,7 +711,11 @@ static void launch_mul_mat_q_few_switch_ncg(const ggml_tensor * src0, const ggml
         const ggml_tensor * gate = nullptr, const ggml_glu_op glu_op = GGML_GLU_OP_SWIGLU, const float glu_limit = 0.0f) {
     if (pairs) {
         if (gate) {
-            launch_mul_mat_q_few<type, 1, 1, true, true>(src0, src1, dst, src1_q, stream, pairs, npairs_max, gate, glu_op, glu_limit);
+            if constexpr (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
+                launch_mul_mat_q_few<type, 1, 1, true, true, 2>(src0, src1, dst, src1_q, stream, pairs, npairs_max, gate, glu_op, glu_limit);
+            } else {
+                launch_mul_mat_q_few<type, 1, 1, true, true>(src0, src1, dst, src1_q, stream, pairs, npairs_max, gate, glu_op, glu_limit);
+            }
             return;
         }
         launch_mul_mat_q_few<type, 1, 1, true>(src0, src1, dst, src1_q, stream, pairs, npairs_max);
