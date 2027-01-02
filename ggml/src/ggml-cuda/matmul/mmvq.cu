@@ -1026,6 +1026,108 @@ static void mul_mat_vec_q_moe_dispatch(const mmvq_moe_args & a, const int warp_s
     a.has_fusion ? launch(std::true_type{}) : launch(std::false_type{});
 }
 
+static __device__ __forceinline__ void mmvq_load_q8_1_for_q6_K(
+        const block_q8_1 * __restrict__ bq8_1, const int iqs,
+        int (&u)[VDR_Q6_K_Q8_1_MMVQ * QR6_K], float (&d8)[QR6_K]) {
+    const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/4);
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+#pragma unroll
+        for (int j = 0; j < VDR_Q6_K_Q8_1_MMVQ; ++j) {
+            u[VDR_Q6_K_Q8_1_MMVQ * i + j] = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1 + j);
+        }
+        d8[i] = __low2float(bq8_1[bq8_offset + 2 * i].ds);
+    }
+}
+
+static __device__ __forceinline__ float mmvq_vec_dot_q6_K_u(
+        const void * __restrict__ vbq, const int (&u)[VDR_Q6_K_Q8_1_MMVQ * QR6_K],
+        const float (&d8)[QR6_K], const int kbx_abs, const int iqs) {
+    const block_q6_K * bq6_K = (const block_q6_K *) vbq + kbx_abs;
+    const int scale_offset = (QI6_K/4) * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/8);
+    const int vh_shift = 2 * ((iqs % (QI6_K/2)) / (QI6_K/4));
+    int vl[VDR_Q6_K_Q8_1_MMVQ];
+    int vh[VDR_Q6_K_Q8_1_MMVQ];
+#pragma unroll
+    for (int j = 0; j < VDR_Q6_K_Q8_1_MMVQ; ++j) {
+        vl[j] = get_int_b2(bq6_K->ql, iqs + j);
+        vh[j] = get_int_b2(bq6_K->qh, (QI6_K/4) * (iqs / (QI6_K/2)) + iqs % (QI6_K/4) + j) >> vh_shift;
+    }
+    const int8_t * scales = bq6_K->scales + scale_offset;
+    return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, bq6_K->d, d8);
+}
+
+// Fast 4-row-per-block Q5_K/Q6_K MoE down kernel (ncols_x == 512, blocks_per_row_x == 2, ncols_dst <= 4):
+// loads Q8_1 activations once per warp and reuses them across 4 rows (Q6_K: 64 regs, Q5_K: 53 regs, 0 spills, bit-exact).
+template <ggml_type type, int c_rows_per_block>
+__launch_bounds__(4 * 32, 1)
+static __global__ void mul_mat_vec_q_moe_k2(
+        const void * __restrict__ vx, const void * __restrict__ vy, const int32_t * __restrict__ ids,
+        float * __restrict__ dst,
+        const uint3 nchannels_y, const uint32_t nrows_x,
+        const uint32_t stride_row_x, const uint32_t stride_col_y, const uint32_t stride_col_dst,
+        const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
+        const uint32_t ncols_dst, const uint32_t ids_stride) {
+    static_assert(type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K, "Q5_K or Q6_K only");
+    constexpr int qi  = ggml_cuda_type_traits<type>::qi;
+    constexpr int vdr = get_vdr_mmvq(type);
+    const uint32_t token_idx = threadIdx.y;
+    if (token_idx >= ncols_dst) {
+        return;
+    }
+    const uint32_t channel_dst = blockIdx.y;
+    const int row0 = c_rows_per_block * blockIdx.x;
+    const int32_t id = ids[channel_dst + token_idx * ids_stride];
+    if (id < 0) {
+        if (threadIdx.x < c_rows_per_block && uint32_t(row0 + threadIdx.x) < nrows_x) {
+            dst[channel_dst * stride_channel_dst + token_idx * stride_col_dst + row0 + threadIdx.x] = 0.0f;
+        }
+        return;
+    }
+    const uint32_t channel_x = id;
+    const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
+    const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y * stride_channel_y + token_idx * stride_col_y;
+
+    const int kbx = threadIdx.x / (qi / vdr); // 0 or 1
+    const int kqs = vdr * (threadIdx.x % (qi / vdr));
+    const int kby = kbx * (QK_K / QK8_1);
+    const int kbx_base = channel_x * stride_channel_x + row0 * stride_row_x + kbx;
+
+    float tmp[c_rows_per_block];
+    if constexpr (type == GGML_TYPE_Q6_K) {
+        int   u[VDR_Q6_K_Q8_1_MMVQ * QR6_K];
+        float d8[QR6_K];
+        mmvq_load_q8_1_for_q6_K(&y[kby], kqs, u, d8);
+#pragma unroll
+        for (int i = 0; i < c_rows_per_block; ++i) {
+            tmp[i] = mmvq_vec_dot_q6_K_u(vx, u, d8, kbx_base + i * stride_row_x, kqs);
+        }
+    } else {
+        int   u[2 * QR4_K];
+        int   sumu[QR4_K];
+        float d8[QR4_K];
+        mmvq_load_q8_1_for_q45_K<GGML_TYPE_Q5_K>(&y[kby], kqs, u, sumu, d8);
+#pragma unroll
+        for (int i = 0; i < c_rows_per_block; ++i) {
+            tmp[i] = mmvq_vec_dot_q45_K_u<GGML_TYPE_Q5_K>(vx, u, sumu, d8, kbx_base + i * stride_row_x, kqs);
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < c_rows_per_block; ++i) {
+        tmp[i] = i == 0 ? warp_reduce_sum<32, true>(tmp[i]) : warp_reduce_sum<32>(tmp[i]);
+    }
+    if (threadIdx.x < c_rows_per_block && uint32_t(row0 + threadIdx.x) < nrows_x) {
+        float result = 0.0f;
+#pragma unroll
+        for (int i = 0; i < c_rows_per_block; ++i) {
+            if (threadIdx.x == i) {
+                result = tmp[i];
+            }
+        }
+        dst[channel_dst * stride_channel_dst + token_idx * stride_col_dst + row0 + threadIdx.x] = result;
+    }
+}
+
 template <ggml_type type>
 static void mul_mat_vec_q_moe_launch(const mmvq_moe_args & a, const ggml_type type_dst, const int warp_size) {
     // a BF16 result uses only the baseline kernel
@@ -1038,6 +1140,21 @@ static void mul_mat_vec_q_moe_launch(const mmvq_moe_args & a, const ggml_type ty
     constexpr int qk               = ggml_cuda_type_traits<type>::qk;
     constexpr int k_threads        = ggml_cuda_type_traits<type>::qi / get_vdr_mmvq(type);
     const int     blocks_per_row_x = a.ncols_x / qk;
+
+    if constexpr (type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) {
+        if (!a.has_fusion && a.fusion.shared_up == nullptr && warp_size == 32 &&
+                blocks_per_row_x == 2 && a.ncols_dst <= 4 && (a.nrows_x % 4) == 0) {
+            const dim3 grid(a.nrows_x / 4, a.nchannels_dst);
+            const ggml_cuda_kernel_launch_params lp(grid, dim3(32, a.ncols_dst), 0, a.stream);
+            ggml_cuda_kernel_launch(mul_mat_vec_q_moe_k2<type, 4>, lp,
+                a.vx, a.vy, a.ids, (float *) a.dst,
+                a.nchannels_y, a.nrows_x,
+                a.stride_row_x, a.stride_col_y, a.stride_col_dst,
+                a.stride_channel_x, a.stride_channel_y, a.stride_channel_dst,
+                a.ncols_dst, a.ids_stride);
+            return;
+        }
+    }
 
     // a row that half a warp covers in one pass
     if constexpr (k_threads <= 16) {
